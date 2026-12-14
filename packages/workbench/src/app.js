@@ -16,6 +16,7 @@ import { scoreGoal, compareGoals } from "../../rules/src/priority.js";
 import { BUCKETS } from "../../rules/src/period-shift.js";
 import { addDays, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } from "./slots.js";
+import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-card.js";
 import { ACTORS, buildSeed } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
 import { planBaseSetup, applyBaseSetup } from "./base-setup.js";
@@ -25,7 +26,6 @@ const TZ = "Asia/Shanghai";
 const STORE_KEY = "osborn-pa-workbench:v1";
 const GOAL_MIME = "application/x-osborn-goal";
 const BLOCK_MIME = "application/x-osborn-block";
-const BUCKET_LABELS = { inbox: "Inbox", today: "今日", tomorrow: "明日", this_week: "本周", next_week: "下周", this_month: "本月", next_month: "下月", this_year: "今年", lifetime: "长期" };
 const STATUS_LABELS = { committed: "已保存", duplicate: "已存在（未重复创建）", conflict: "版本冲突，未覆盖", rejected: "被拒绝", unknown: "结果待确认", not_committed: "确认未保存" };
 
 const today = wallParts(Date.now(), TZ).date;
@@ -146,8 +146,7 @@ function renderGoals(goals) {
     el.className = "goal";
     el.draggable = true;
     el.dataset.goalId = g.id;
-    el.innerHTML = `<div><div class="title"></div><div class="meta"><span class="tier">${g.tier}</span> 分 ${g.score} · ${BUCKET_LABELS[g.bucket] || g.bucket}${g.visibility === "private" ? " · 私有" : ""}</div></div>`;
-    el.querySelector(".title").textContent = g.title; // titles are data, never markup
+    el.append(createGoalDetails(document, g));
     const btn = document.createElement("button");
     btn.textContent = "安排…";
     btn.onclick = () => openForm(g);
@@ -163,9 +162,7 @@ function renderGoals(goals) {
     for (const b of BUCKETS) {
       const items = visible.filter((g) => (g.bucket || "inbox") === b).sort(compareGoals);
       if (!items.length) continue;
-      const sec = document.createElement("div");
-      sec.className = "bucket";
-      sec.innerHTML = `<h4>${BUCKET_LABELS[b]}</h4>`;
+      const sec = createBucketSection(document, b);
       items.forEach((g) => sec.append(card(g)));
       list.append(sec);
     }
