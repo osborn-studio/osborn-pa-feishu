@@ -25,9 +25,12 @@ patterns=(
   '/Users/[a-z]+/'
   '/Volumes/AIMATE'
 )
+# Exact public URLs shipped inside third-party bundles (dist/). Removed from a
+# line before matching, so anything else on that line is still checked.
+allow='https://bytedance\.feishu\.cn/docx/Dt2hdGiHtoP7jrx23N7cPqGBnWg#XvFfdKH97o047wxwsP0cunwpnke'  # @lark-base-open/js-sdk deprecation notice
 status=0
 for p in "${patterns[@]}"; do
-  if git diff --cached -U0 --diff-filter=ACMR -- . ':!tools/check-public.sh' | grep -E '^\+' | grep -nE -- "$p" ; then
+  if git diff --cached -U0 --diff-filter=ACMR -- . ':!tools/check-public.sh' | grep -E '^\+' | sed -E "s#${allow}##g" | grep -nE -- "$p" ; then
     echo "check-public: pattern matched: $p"; status=1
   fi
 done

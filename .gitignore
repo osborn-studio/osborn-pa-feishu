@@ -37,3 +37,6 @@ packages/table-view/app.json
 packages/table-view/block/block.json
 packages/table-view/block/debug.json
 packages/table-view/block/dist/
+
+# Marketplace deploys the committed build as-is (no build step on Feishu side).
+!/dist/
