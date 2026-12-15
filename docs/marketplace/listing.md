@@ -66,9 +66,9 @@ Osborn PA 工作台把“要做的目标”和“什么时候做”放进同一�
 | --- | --- | --- |
 | 图标 | 240×240，无圆角 | `assets/icon-240.png` |
 | 封面图 | 700×436，无圆角 | `assets/cover-700x436.png` |
-| 详情页图片（2–10） | 建议 1160×640，无圆角 | `assets/detail-1-overview.png`、`detail-2-schedule.png`、`detail-3-priority.png`、`detail-4-complete.png`、`detail-5-sidebar.png` |
+| 详情页图片（2–10） | 建议 1160×640，无圆角 | `assets/detail-1-today.png`（今日）、`detail-2-schedule.png`（拖拽排期与重复安排）、`detail-3-priority.png`（轻重缓急）、`detail-4-projects.png`（要事为先）、`detail-5-review.png`（复盘） |
 
-> 截图来自上架验证用的空白 Base（合成数据），是上架版边栏插件的真实界面，只截插件区域，不含诊断入口。用 `node tools/marketplace-images.mjs <截图目录>` 重新生成（截图目录里的 `crop.json` 指定插件区域）；原始截图不入库。
+> 2026-12-15 重截：本地预览中的合成数据（虚构的人名、项目和目标），与上架版同一套界面代码，浅色主题，边栏宽 680px，2 倍清晰度；不含诊断入口和鼠标指针。轻重缓急图取宽屏布局下的目标栏。用 `node tools/marketplace-images.mjs <截图目录>` 重新生成（截图目录里的 `crop.json` 指定各截图的裁剪区域）；原始截图不入库。
 
 ### 帮助文档
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Composes marketplace listing images from real screenshots.
-// Usage: node tools/marketplace-images.mjs [shotsDir] [outDir]
-// Screenshots (1398x675) are NOT kept in the repo; pass their directory as argv[2].
+// Usage: node tools/marketplace-images.mjs <shotsDir> [outDir]
+// Keep screenshots outside the repo. Screenshot sizes and crops come from <shotsDir>/crop.json.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,37 +17,44 @@ const shotsDir = resolve(process.argv[2]);
 const outDir = resolve(process.argv[3] ?? join(here, '..', 'docs', 'marketplace', 'assets'));
 const CHROME = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-// Extension content area inside each screenshot. Override per shoot with
-// <shots-dir>/crop.json: {"src":{"w":..,"h":..},"crop":{"x":..,"y":..,"w":..,"h":..}}
-let CROP = { x: 664, y: 112, w: 734, h: 563 };
-let SRC = { w: 1398, h: 675 };
+// crop.json sets the default {src: {w, h}, crop: {x, y, w, h}}.
+// Optional per[filename] entries supply the same pair for individual screenshots.
 const cropFile = join(shotsDir, 'crop.json');
-if (existsSync(cropFile)) ({ src: SRC, crop: CROP } = JSON.parse(readFileSync(cropFile, 'utf8')));
-// Detail images: fit the crop into the right-hand area, never upscale.
-const DS = Math.min(1, 600 / CROP.h, 740 / CROP.w);
+const crops = existsSync(cropFile) ? JSON.parse(readFileSync(cropFile, 'utf8')) : {
+  src: { w: 1398, h: 675 },
+  crop: { x: 664, y: 112, w: 734, h: 563 },
+};
 
+const workbench = 's2-workbench.jpg';
+const coverShot = 's0-cover.jpg';
 const details = [
-  ['detail-1-overview.png', 's1-overview.jpg', '目标和日历，放在同一个边栏', '日历在上、目标在下，不用离开多维表格'],
-  ['detail-2-schedule.png', 's2-form.jpg', '点「安排…」，填个时间就排好', '也可以把目标直接拖进日历，或拖动时间块改期'],
-  ['detail-3-priority.png', 's3-priority.jpg', '按轻重缓急，先做最重要的', '重要度和紧急度算出分数，自动分出 P0–P3'],
-  ['detail-4-complete.png', 's4-complete.jpg', '做完了，点一下就记下', '时间块可以标记完成，也可以取消安排'],
-  ['detail-5-sidebar.png', 's5-collapsed.jpg', '边栏窄也够用', '收起目标，日历占满整个高度'],
+  ['detail-1-today.png', 's1-today.jpg', '今日：先做最重要的一件事', '今日焦点、今天的时间块和到期复盘，打开就能看到'],
+  ['detail-2-schedule.png', workbench, '拖拽排期，重复安排一次排好', '把目标拖进日历或点「安排…」；每周例会设一次，改一次、改之后或改全部都行'],
+  ['detail-3-priority.png', 's3-quadrant.jpg', '轻重缓急：四象限一眼分清', '按重要、紧急放进四个格子，直接调整优先级'],
+  ['detail-4-projects.png', 's4-projects.jpg', '要事为先：项目自动评分排序', '截止压力、复盘压力和相关人热度都算进分数，可置顶并写明理由'],
+  ['detail-5-review.png', 's5-review.jpg', '复盘：到期提醒，一键记录', '逾期的项目排在最前；记录结论后，下次复盘日期自动更新'],
 ];
 
 const FONT = `-apple-system,BlinkMacSystemFont,'PingFang SC','Helvetica Neue',sans-serif`;
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-// Keep each clause (split after full/ideographic commas) on one line when it fits.
-const clauses = (s) => esc(s).split(/(?<=[，、])/).map((c) => `<span style="display:inline-block;white-space:nowrap">${c}</span>`).join('');
+// Keep clauses together when they fit, wrapping longer ones inside the text column.
+const clauses = (s) => esc(s).split(/(?<=[，、：；])/).map((c) => `<span style="display:inline-block;max-width:100%;text-wrap:balance">${c}</span>`).join('');
+
+function fitShot(file, maxW, maxH) {
+  const { src, crop } = crops.per?.[file] ?? crops;
+  const s = Math.min(1, maxW / crop.w, maxH / crop.h);
+  return { file, src, crop, s, w: Math.round(crop.w * s), h: Math.round(crop.h * s) };
+}
 
 // Cropped screenshot at scale s (1 = native), via CSS background-position.
-function shot(file, s, left, top) {
+function shot({ file, src, crop, s, w, h }, left, top) {
   const url = pathToFileURL(join(shotsDir, file)).href;
   return `<div style="position:absolute;left:${left}px;top:${top}px;box-sizing:content-box;
-    width:${Math.round(CROP.w * s)}px;height:${Math.round(CROP.h * s)}px;border:1px solid #dfe3ea;background:#fff;
+    width:${w}px;height:${h}px;border:1px solid #dfe3ea;background:#fff;
     box-shadow:0 12px 36px rgba(31,45,90,.14),0 2px 6px rgba(31,45,90,.08);overflow:hidden">
     <div style="width:100%;height:100%;background:url('${url}') no-repeat;
-      background-size:${SRC.w * s}px ${SRC.h * s}px;
-      background-position:${-CROP.x * s}px ${-CROP.y * s}px"></div></div>`;
+      background-size:${src.w * s}px ${src.h * s}px;
+      background-position:${-crop.x * s}px ${-crop.y * s}px"></div></div>`;
 }
 
 const page = (w, h, body) => `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -59,33 +66,32 @@ body{position:relative;background:#f3f6fd;font-family:${FONT};color:#1f2329}
 </style></head><body>${body}</body></html>`;
 
 function detail(shotFile, title, sub) {
-  const cw = Math.round(CROP.w * DS), ch = Math.round(CROP.h * DS);
-  const W = 1160, H = 640, sx = W - 24 - cw - 2, sy = Math.round((H - ch - 2) / 2);
+  const image = fitShot(shotFile, 740, 600);
+  const W = 1160, H = 640, sx = W - 24 - image.w - 2, sy = Math.round((H - image.h - 2) / 2);
   const colX = 48, colW = sx - colX - 28;
   return page(W, H, `
-    <div class="col" style="left:${colX}px;width:${colW}px;top:${sy}px;height:${ch + 2}px">
+    <div class="col" style="left:${colX}px;width:${colW}px;top:${sy}px;height:${image.h + 2}px">
       <div class="t" style="position:static;font-size:40px;line-height:1.28">${clauses(title)}</div>
       <div class="s" style="position:static;margin-top:20px;font-size:18px">${clauses(sub)}</div>
     </div>
-    ${shot(shotFile, DS, sx, sy)}`);
+    ${shot(image, sx, sy)}`);
 }
 
 function cover() {
-  const W = 700, H = 436, s = Math.min(0.62 * 563 / CROP.h, 0.62 * 734 / CROP.w);
-  const w = Math.round(CROP.w * s), h = Math.round(CROP.h * s);
-  const sx = W - 20 - w - 2, sy = Math.round((H - h - 2) / 2);
+  const image = fitShot(coverShot, 0.62 * 734, 0.62 * 563);
+  const W = 700, H = 436, sx = W - 20 - image.w - 2, sy = Math.round((H - image.h - 2) / 2);
   const colX = 28, colW = sx - colX - 16;
   return page(W, H, `
     <div class="t" style="left:${colX}px;width:${colW}px;top:96px;font-size:30px;line-height:1.25">Osborn PA<br>工作台</div>
-    <div class="s" style="left:${colX}px;width:${colW}px;top:190px;font-size:15px">${clauses("把目标拖进日历，数据都在你的多维表格里")}</div>
-    ${shot('s1-overview.jpg', s, sx, sy)}`);
+    <div class="s" style="left:${colX}px;width:${colW}px;top:190px;font-size:15px">${clauses("目标、要事和日历放进一个边栏")}</div>
+    ${shot(image, sx, sy)}`);
 }
 
 mkdirSync(outDir, { recursive: true });
 const tmp = mkdtempSync(join(tmpdir(), 'mkt-img-'));
 const jobs = [
   ...details.map(([out, src, t, s]) => ({ out, w: 1160, h: 640, src, html: detail(src, t, s) })),
-  { out: 'cover-700x436.png', w: 700, h: 436, src: 's1-overview.jpg', html: cover() },
+  { out: 'cover-700x436.png', w: 700, h: 436, src: coverShot, html: cover() },
 ];
 for (const j of jobs) {
   if (!existsSync(join(shotsDir, j.src))) throw new Error(`missing screenshot: ${join(shotsDir, j.src)}`);
