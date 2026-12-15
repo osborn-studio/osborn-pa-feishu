@@ -9,12 +9,15 @@
 
 export const POLICY_VERSION = "access-policy@1";
 
-export function canCreateProject(actor) {
+export function canWriteWorkspace(actor) {
   return Boolean(actor?.userId) && actor.registered !== false && actor.role !== "guest";
 }
 
+export const canCreateGoal = canWriteWorkspace;
+export const canCreateProject = canWriteWorkspace;
+
 export function canEditProject(actor, project) {
-  if (!actor || !project || actor.role === "guest" || actor.registered === false) return false;
+  if (!canWriteWorkspace(actor) || !project) return false;
   if (actor.role === "admin") return true;
   if (actor.userId && actor.userId === project.ownerId) return true;
   return actor.role === "project_admin" && (actor.adminProjectIds || []).includes(project.id);
@@ -37,16 +40,14 @@ export function canReadGoal(actor, goal, project) {
 }
 
 export function canScheduleGoal(actor, goal, project) {
-  if (!canReadGoal(actor, goal, project)) return false;
-  if (actor.role === "guest") return false;
+  if (!canWriteWorkspace(actor) || !canReadGoal(actor, goal, project)) return false;
   if (actor.role === "admin") return true;
   if (isPersonOnGoal(actor, goal)) return true;
   return actor.role === "project_admin" && (actor.adminProjectIds || []).includes(goal.projectId);
 }
 
 export function canEditTimeBlock(actor, block) {
-  if (!actor?.userId || actor.registered === false || !block) return false;
-  if (actor.role === "guest") return false;
+  if (!canWriteWorkspace(actor) || !block) return false;
   if (actor.role === "admin") return true;
   return block.ownerId === actor.userId;
 }
@@ -54,7 +55,7 @@ export function canEditTimeBlock(actor, block) {
 /** Busy/free view of someone else's block: interval only, no title or goal. */
 /** Others see only busy/free; a cancelled block is free time, so they get null. */
 export function redactBlockForViewer(actor, block) {
-  if (canEditTimeBlock(actor, block) || actor?.role === "admin") return block;
+  if (canEditTimeBlock(actor, block)) return block;
   if (block.state === "cancelled") return null;
   return { id: block.id, ownerId: block.ownerId, startMs: block.startMs, endMs: block.endMs, allDay: block.allDay, busy: true };
 }

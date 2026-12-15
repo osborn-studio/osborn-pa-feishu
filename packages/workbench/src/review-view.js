@@ -1,4 +1,5 @@
-import { canEditProject, canReadProject } from "../../rules/src/policy.js";
+import { accessHint, uiCapabilities } from "./capabilities.js";
+import { receiptReason } from "./reasons.js";
 import { compareReviews, effectiveNextReview, latestReview, nextReviewFromCadence } from "../../rules/src/project.js";
 import { addDays, diffDays, toLocalDate } from "../../rules/src/time.js";
 
@@ -10,10 +11,12 @@ export function visibleReviewProjects(projects, reviews, viewer) {
     if (!groups.has(r.projectId)) groups.set(r.projectId, []);
     groups.get(r.projectId).push(r);
   }
-  return projects.filter((p) => canReadProject(viewer, p)).map((p) => {
+  return projects.flatMap((p) => {
+    const access = uiCapabilities(viewer, { project: p });
+    if (!access.canReadProject) return [];
     const history = groups.get(p.id) || [];
     return {
-      ...p, editable: canEditProject(viewer, p),
+      ...p, editable: access.canEditProject,
       lastReview: latestReview(p, history), nextReview: effectiveNextReview(p, history),
     };
   });
@@ -39,7 +42,7 @@ export function createProjectReview(document, project, { tz, reviewsAvailable = 
   const row = element(document, "div", "projectReview");
   const last = project.lastReview;
   const summary = last ? `上次复盘 ${toLocalDate(last.reviewedAt, tz)} · ${last.conclusion.split(/[\r\n]/, 1)[0]}` : "还没有复盘记录";
-  row.append(element(document, "span", "", reviewsAvailable ? summary : upgradeHint));
+  row.append(element(document, "span", "", reviewsAvailable ? summary : project.editable ? upgradeHint : "复盘功能尚未启用"));
   if (project.editable && reviewsAvailable) {
     if (canRecordReviews && onRecord) row.append(recordButton(document, project, onRecord));
     if (!canRecordReviews) row.append(element(document, "span", "hint", upgradeHint));
@@ -67,6 +70,7 @@ export function createReviewQueue(document, projects, due, today, onRecord) {
     info.append(element(document, "strong", "", project.title || "未命名项目"), date);
     item.append(info);
     if (project.editable && onRecord) item.append(recordButton(document, project, onRecord));
+    if (!project.editable) item.append(element(document, "span", "readOnly", "只读"));
     list.append(item);
   }
   section.append(list);
@@ -80,7 +84,8 @@ function historySection(document, projects, reviews, tz, reviewerLabel) {
   const recent = reviews.filter((r) => visible.has(r.projectId) && Number.isFinite(r.reviewedAt))
     .sort(compareReviews).slice(0, 20);
   if (!recent.length) {
-    section.append(element(document, "p", "hint", "还没有复盘记录"));
+    const hidden = reviews.some((r) => !visible.has(r.projectId));
+    section.append(element(document, "p", "hint", hidden ? "没有可查看的复盘记录" : "还没有复盘记录"));
     return section;
   }
   const list = element(document, "ol");
@@ -102,13 +107,15 @@ export function createReviewView(document, {
   projects, reviews, viewer, today, tz, reviewerLabel, reviewsAvailable = true, canRecordReviews = true, onRecord, onProjects,
 }) {
   const view = element(document, "div", "viewSections");
+  const hint = accessHint(viewer, "reviews");
+  if (hint) view.append(element(document, "p", "hint", hint));
   if (!reviewsAvailable) {
-    view.append(element(document, "p", "hint", upgradeHint));
+    view.append(element(document, "p", "hint", hint ? "复盘功能尚未启用" : upgradeHint));
     return view;
   }
   const visible = visibleReviewProjects(projects, reviews, viewer);
   if (!visible.length) {
-    const empty = element(document, "p", "", "还没有可见项目，请前往项目中心查看。");
+    const empty = element(document, "p", "", projects.length ? "你没有查看这些项目复盘的权限。" : "还没有项目，请前往项目中心查看。");
     if (onProjects) {
       const go = element(document, "button", "", "打开项目中心");
       go.type = "button";
@@ -118,7 +125,7 @@ export function createReviewView(document, {
     view.append(empty);
     return view;
   }
-  if (!canRecordReviews) view.append(element(document, "p", "hint", upgradeHint));
+  if (!canRecordReviews && !hint) view.append(element(document, "p", "hint", upgradeHint));
   const through = addDays(today, 7);
   const queue = visible.filter((p) => p.nextReview && p.nextReview <= through)
     .sort((a, b) => a.nextReview.localeCompare(b.nextReview));
@@ -167,7 +174,7 @@ export function createReviewForm(document, project, { today, onSave, onClose }) 
     submit.textContent = "正在保存…";
     try {
       const receipt = await onSave({ conclusion: text, nextReview: date.value || null });
-      if (receipt.status === "rejected") error.textContent = receipt.reason;
+      if (receipt.status === "rejected" || receipt.status === "conflict") error.textContent = receiptReason(receipt);
       else onClose();
     } finally {
       submit.disabled = cancel.disabled = false;

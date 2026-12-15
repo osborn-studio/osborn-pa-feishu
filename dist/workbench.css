@@ -15,9 +15,10 @@ button, select, input, textarea { font: inherit; color: inherit; }
 button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .bar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.brand { display: flex; gap: 10px; align-items: baseline; }
+.brand { display: flex; gap: 10px; align-items: baseline; min-width: 0; max-width: 100%; }
 .views, .weekControls { display: flex; align-items: center; gap: 6px; }
 .views button { min-height: 36px; font-weight: 600; }
+#calendarMode { display: none; }
 .views [aria-pressed="true"] { color: var(--block-ink); background: var(--accent-soft); border-color: var(--accent); }
 .weekControls[hidden], .projectCenter[hidden], .projectForm[hidden] { display: none; }
 button:disabled { cursor: default; opacity: .6; }
@@ -39,7 +40,9 @@ button:disabled { cursor: default; opacity: .6; }
 .slot { height: 22px; border-bottom: 1px dashed var(--line); }
 .slot:nth-child(2n) { border-bottom-style: solid; }
 .slot.over { background: var(--accent-soft); }
-.block { position: absolute; left: 3px; right: 3px; border-radius: 5px; padding: 2px 5px; font-size: 12px; overflow: hidden; background: var(--block); color: var(--block-ink); border: 1px solid transparent; cursor: grab; }
+.block { position: absolute; left: 3px; right: 3px; border-radius: 5px; padding: 2px 5px; font-size: 12px; overflow: hidden; background: var(--block); color: var(--block-ink); border: 1px solid transparent; text-align: left; }
+.block[draggable=true], .goal[draggable=true] { cursor: grab; }
+.block:focus-visible { z-index: 1; }
 .block.busy { background: var(--busy); color: var(--muted); cursor: default; }
 .block.cancelled { text-decoration: line-through; opacity: .55; }
 .block.done { border-color: var(--ok); }
@@ -49,11 +52,15 @@ button:disabled { cursor: default; opacity: .6; }
 .tabs { display: flex; gap: 6px; margin-bottom: 6px; }
 .tabs [aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .hint { font-size: 12px; color: var(--muted); margin: 4px 0 8px; }
+.viewHint { color: var(--muted); margin: 4px 0 8px; font-size: 13px; line-height: 1.5; }
+.viewHint button { margin-left: 8px; }
+#calendarHint { margin: 8px 12px; }
+.readOnly { flex: none; width: fit-content; white-space: nowrap; padding: 2px 6px; font-size: 12px; color: var(--muted); background: var(--busy); border-radius: 4px; }
 .bucket h4 { margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
-.goal { display: flex; justify-content: space-between; gap: 6px; align-items: center; padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: grab; }
+.goal { display: flex; justify-content: space-between; gap: 6px; align-items: center; padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow-wrap: anywhere; }
 .goal .meta { font-size: 11px; color: var(--muted); }
 .goal .tier { font-weight: 600; font-size: 11px; padding: 0 4px; border-radius: 4px; background: var(--accent-soft); }
-.goal button { font-size: 12px; padding: 2px 6px; }
+.goal button { flex: none; font-size: 12px; padding: 2px 6px; }
 
 /* Leave space for two cards side by side without changing the board width. */
 @media (min-width: 861px) {
@@ -224,5 +231,40 @@ dialog button, .popover button { min-height: 38px; }
   .todayFocus .focusGoal { flex-wrap: wrap; }
   .todayFocus .focusGoal > div { flex-basis: 100%; }
   .todayFocus .focusGoal button { flex: 1; }
+}
+
+/* Short or overlapping events need separate touch targets on phones. */
+@media (max-width: 479px) {
+  button, input:not([type=checkbox]), select, summary, .newgoal label, .faults[open] > label { min-height: 36px; }
+  .newgoal label, .faults[open] > label { display: flex; align-items: center; }
+  .brand, .views { width: 100%; }
+  .views { overflow-x: auto; flex-wrap: nowrap; padding: 3px; }
+  .views button { flex: none; white-space: nowrap; }
+  .controls, .controls label, #actor { max-width: 100%; min-width: 0; }
+  .controls > label { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+  .weekControls button { min-width: 36px; }
+  .tabs { gap: 4px; }
+  .tabs button { padding-inline: 6px; white-space: nowrap; }
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  #calendarMode { display: inline-block; padding-inline: 6px; }
+  .weekControls { flex-wrap: wrap; }
+  .grid:not(.agenda) { min-width: 600px; }
+  .slot { height: 36px; }
+  .agenda { display: block; }
+  .agenda .day:not(:has(.block)) { display: none; }
+  .layout:not(.goalsCollapsed):has(.agenda):not(:has(.block)) { grid-template-rows: auto minmax(0, 1fr); }
+  .agenda .day { padding: 8px; border: 0; }
+  .agendaDay { margin: 0; font-size: 13px; color: var(--muted); }
+  .agenda .block {
+    display: flex; position: static; width: 100%; min-height: 40px; margin-top: 4px; padding: 6px 8px;
+    gap: 8px; align-items: center; justify-content: space-between; font-size: 14px; overflow-wrap: anywhere;
+  }
+  .agenda button.block { cursor: pointer; }
+  .agenda .block small { flex: none; font-size: 12px; }
+  .todaySchedule li, .todayFocus li { flex-wrap: wrap; }
+  .todayView li > div { flex-basis: 100%; }
+  .todayView li button { flex: 1; }
+  .popover { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .log ol { max-height: 5em; }
 }
 

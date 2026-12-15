@@ -23,6 +23,7 @@
       <button id="prev" aria-label="上一周">‹</button>
       <span id="range" class="range"></span>
       <button id="next" aria-label="下一周">›</button>
+      <button type="button" id="calendarMode" aria-controls="grid">显示时间格</button>
     </div>
     <details class="faults">
       <summary>故障注入</summary>
@@ -35,6 +36,7 @@
     </details>
   </div>
 </header>
+<p id="storageHint" class="notice" role="status" hidden></p>
 <section id="setup" class="notice" hidden>
   <h2>初始化工作台</h2>
   <p>这个多维表格里还没有工作台需要的数据表（成员、项目、目标任务、时间安排等）。点下面的按钮自动创建；已有的表和数据不会被改动或删除。需要你对这个多维表格有管理权限。</p>
@@ -55,6 +57,7 @@
 <main class="projectCenter" id="today" hidden></main>
 <main class="layout" id="workbench">
   <section class="calendar" aria-label="日历时间安排">
+    <p id="calendarHint" class="viewHint" role="status" hidden></p>
     <div id="grid" class="grid"></div>
   </section>
   <aside class="goals" aria-label="目标">
@@ -64,7 +67,7 @@
       <button type="button" id="goalsToggle" class="goalsToggle" aria-expanded="true" aria-controls="goalBody">收起目标</button>
     </div>
     <div id="goalBody" class="goalBody">
-    <p class="hint">把目标拖到日历的时间格安排；或点“安排…”填写时间。两种视图读取同一份目标记录。</p>
+    <p id="scheduleHint" class="hint" hidden>点“安排…”填写时间，或把目标拖到日历。</p>
     <form id="newGoal" class="newgoal" hidden>
       <input name="title" placeholder="新建目标，例如：写周报" maxlength="200" required aria-label="目标名称">
       <select name="bucket" aria-label="时间段"></select>
@@ -95,13 +98,14 @@
   <ol id="log"></ol>
 </section>
 <dialog id="reviewDialog" aria-labelledby="reviewHeading"></dialog>
-<dialog id="form">
+<dialog id="form" aria-labelledby="formTitle">
   <form method="dialog" id="scheduleForm">
     <h3 id="formTitle">安排目标</h3>
     <label>日期 <input type="date" name="date" required></label>
-    <label>开始 <input type="time" name="start" step="1800" required></label>
-    <label>结束时间 <input type="time" name="end" step="1800" required></label>
-    <label>重复
+    <label>开始时间 <input type="time" name="start" required></label>
+    <label id="moveEndLabel" hidden>结束日期 <input type="date" id="moveEndDate" required disabled></label>
+    <label>结束时间 <input type="time" name="end" required></label>
+    <label id="repeatLabel">重复
       <select id="repeatFrequency" name="frequency">
         <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option>
       </select>

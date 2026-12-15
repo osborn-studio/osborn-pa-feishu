@@ -1,0 +1,68 @@
+const conflict = "别人刚改过，已刷新，请重试";
+const invalid = "输入不合法";
+
+export const REASON_MESSAGES = Object.freeze({
+  forbidden: "没有权限",
+  no_user: "无法识别当前用户",
+  member_inactive: "账号已停用，请联系管理员",
+  revision_conflict: conflict,
+  conflict,
+  project_conflict: "项目版本冲突，未覆盖项目日期",
+  project_update_unconfirmed: "项目日期更新未确认，请刷新查看",
+  operation_key_required: "缺少操作标识，请刷新后重试",
+  expected_revision_required: "缺少版本信息，请刷新后重试",
+  goal_not_found: "目标已不存在",
+  goal_not_found_or_archived: "目标已不存在或已归档",
+  block_not_found: "安排已不存在",
+  block_cancelled: "安排已取消",
+  block_done: "安排已完成",
+  project_not_found: "项目已不存在",
+  empty_title: "请填写名称",
+  title_too_long: "名称最多 200 字",
+  no_changes: "还没有修改",
+  end_not_after_start: "结束时间要晚于开始时间",
+  too_long: "安排不能超过 31 天",
+  pin_reason_required: "置顶需要填写原因",
+  pin_target_required: "请选择象限或等级",
+  invalid_time: invalid,
+  invalid_bucket: invalid,
+  invalid_visibility: invalid,
+  invalid_priority: invalid,
+  invalid_score: invalid,
+  invalid_due_date: invalid,
+  invalid_next_review: invalid,
+  invalid_attention_state: invalid,
+  invalid_quadrant: invalid,
+  invalid_tier: invalid,
+  invalid_label: invalid,
+  invalid_influence: invalid,
+  invalid_sentiment: invalid,
+  invalid_next_touchpoint: invalid,
+  invalid_conclusion: invalid,
+  invalid_series: invalid,
+  invalid_scope: invalid,
+  catch_up_window_exceeded: "超过自动顺延期限，请核对",
+  cadence_changed_exception_needs_user_decision: "例外与重复规则冲突，请先核对",
+  read_failed: "读取失败，请检查数据表和权限",
+  save_failed: "保存失败，请刷新后重试",
+  viewer_changed: "身份已切换，请重试",
+  unknown: "请先对账",
+});
+
+export function reasonMessage(reason) {
+  if (Object.hasOwn(REASON_MESSAGES, reason)) return REASON_MESSAGES[reason];
+  if (typeof reason === "string" && reason.startsWith("invalid_")) return invalid;
+  return "请检查输入后重试";
+}
+
+// Keep the original receipt intact for reconciliation. SDK errors can include
+// raw identifiers and should never be copied into a log or a dialog.
+export function receiptReason(r) {
+  if (r.status === "unknown") return reasonMessage("unknown");
+  if (r.conflicts?.length) return `${r.conflicts.length} 个${reasonMessage(r.conflicts[0].reason)}`;
+  if (r.status === "conflict") return reasonMessage("conflict");
+  if (r.reason || r.status === "rejected") return reasonMessage(r.reason);
+  if (r.failed) return "部分安排未生成，请刷新补齐";
+  if (r.created) return `生成 ${r.created} 个安排`;
+  return "";
+}

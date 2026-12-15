@@ -54,6 +54,9 @@ async function openPage(base, name, width = 1024) {
   nodes[".layout"] = nodes["#workbench"];
   for (const key of [".log", ".faults", ".weekControls"]) nodes[key] = element("div");
   nodes["#newGoal"].bucket = element("select");
+  nodes["#newGoal"].title = element("input");
+  nodes["#newGoal"].private = element("input");
+  nodes["#newGoal"].reset = () => { nodes["#newGoal"].title.value = ""; nodes["#newGoal"].private.checked = false; };
   for (const name of ["date", "start", "end"]) nodes["#scheduleForm"][name] = element("input");
   const form = nodes["#newProject"];
   form.append(element("button"));
@@ -391,13 +394,13 @@ test("schedule form, calendar marker and occurrence popover edit and cancel in a
   const grid = nodes["#grid"];
   assert.match(grid.textContent, /↻.*写周报/);
   const openMenu = (index) => {
-    const blocks = grid.querySelectorAll("div").filter((el) => el.dataset.blockId);
+    const blocks = grid.querySelectorAll("button").filter((el) => el.dataset.blockId);
     blocks[index].onclick({ clientX: 366, clientY: 580 });
     return document.body.querySelector(".popover");
   };
   const menu = openMenu(0);
   assert.match(menu.textContent, /重复系列/);
-  button(menu, "修改时间…").onclick();
+  button(menu, "编辑系列…").onclick();
   assert.equal(nodes["#occurrenceDialog"].open, true);
   assert.equal(nodes["#occurrenceScope"].value, "this");
   assert.equal(nodes["#occurrenceStart"].value, "09:00");
@@ -412,7 +415,7 @@ test("schedule form, calendar marker and occurrence popover edit and cancel in a
   assert.equal((await port.listTimeBlocks())[0].recurrenceException, "moved");
 
   // Renaming the series from a moved block must not also move the other dates.
-  button(openMenu(0), "修改时间…").onclick();
+  button(openMenu(0), "编辑系列…").onclick();
   nodes["#occurrenceScope"].value = "all";
   nodes["#occurrenceTitle"].value = "每次复盘";
   await submitDialog(nodes["#occurrenceForm"]);
@@ -465,7 +468,7 @@ test("page load fills a window once after shifting and stays quiet on reopen and
   }
 });
 
-test("local recurring schedules survive reload, keep busy blocks private and leave one-off menus unchanged", async (t) => {
+test("local recurring schedules survive reload, keep busy blocks private and leave series actions off one-off menus", async (t) => {
   t.mock.method(Date, "now", () => Date.parse("2026-11-02T01:00:00Z"));
   let saved;
   let writes = 0;
@@ -485,10 +488,10 @@ test("local recurring schedules survive reload, keep busy blocks private and lea
   assert.equal(writes, 0);
   const grid = page.nodes["#grid"];
   assert.match(grid.textContent, /↻/);
-  const plain = grid.querySelectorAll("div").find((el) => el.dataset.blockId === "tb_1");
+  const plain = grid.querySelectorAll("button").find((el) => el.dataset.blockId === "tb_1");
   plain.onclick({ clientX: 40, clientY: 50 });
   const menu = document.body.querySelector(".popover");
-  assert.equal(menu.textContent, "完成取消安排关闭");
+  assert.equal(menu.textContent, "改时间…完成取消安排关闭");
   button(menu, "关闭").onclick();
   const viewer = page.nodes["#actor"];
   viewer.value = "bob";
@@ -789,4 +792,335 @@ test("blocked device storage keeps the pin on the open page and explains the lim
   button(page, "取消固定").click();
   assert.match(page.querySelector(".focusGoal").textContent, /^A/);
   assert.equal(nodes["#log"].childElementCount, 0);
+});
+
+test("read-only identities get the right notice and no write controls in any view", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
+  for (const [role, notice] of [
+    ["unregistered", /加入工作台后可以/], ["inactive", /停用/], ["guest", /访客只能查看共享给你的内容/],
+  ]) {
+    const { base } = emptyBase();
+    await applyBaseSetup(base, MANIFEST, { profile: role === "guest" ? "F0" : "F1" });
+    const port = createBaseSdkPort(base);
+    if (role !== "unregistered") {
+      const { recordId } = await port.addMemberOnce("viewer", role === "inactive" ? "member" : role);
+      const { members } = await port.loadSchema();
+      if (role === "inactive") await members.table.setRecord(recordId, { fields: { [members.fields.get("active").id]: false } });
+    }
+    for (const title of ["甲", "乙"]) await port.createGoalOnce(title, { title, bucket: "today", ownerId: "viewer" });
+    await port.createGoalOnce("private", { title: "隐藏目标", ownerId: "other", visibility: "private" });
+    await port.createTimeBlockOnce("block", { title: "隐藏安排", ownerId: "viewer", startMs: Date.now(), endMs: Date.now() + 3600000 });
+    await port.createProjectOnce("project", { title: "隐藏项目", ownerId: "viewer" });
+    const { nodes, buttons, tabs } = await openPage(base, "readonly-" + role);
+    assert.equal(nodes["#join"].hidden, role === "guest");
+    if (role !== "guest") assert.equal(nodes["#joinRun"].hidden, role === "inactive");
+    assert.ok(nodes["#upgrade"].hidden);
+    assert.ok(nodes[".faults"].hidden);
+    assert.match(nodes["#calendarHint"].textContent, notice);
+    assert.match(nodes["#grid"].textContent, /忙碌/);
+    assert.doesNotMatch(nodes["#grid"].textContent, /隐藏安排/);
+    assert.equal(nodes["#grid"].querySelector("button"), undefined);
+    for (const tab of tabs) {
+      tab.click();
+      await settled();
+      const list = nodes["#goalList"];
+      assert.ok(nodes["#newGoal"].hidden);
+      assert.ok(nodes["#scheduleHint"].hidden);
+      assert.match(list.textContent, notice);
+      assert.match(list.textContent, /有 1 个目标你没有查看权限（私有或不在你的项目里）/);
+      assert.doesNotMatch(list.textContent, /隐藏目标|还没有目标/);
+      assert.equal(list.querySelectorAll(".goal").length, 2);
+      for (const card of list.querySelectorAll(".goal")) {
+        assert.ok(!card.draggable && !card.ondragstart);
+        assert.equal(card.querySelector("button"), undefined);
+        assert.match(card.querySelector(".readOnly").title, notice);
+      }
+    }
+    for (const [view, id] of [["today", "#today"], ["projects", "#projectList"], ["reviews", "#reviewList"]]) {
+      await buttons[view].onclick();
+      const list = nodes[id];
+      assert.match(list.textContent, notice);
+      assert.doesNotMatch(list.textContent, /隐藏目标|隐藏安排|隐藏项目|设为焦点|取消固定|记录复盘|安排…/);
+      assert.equal(list.querySelector("form"), undefined);
+      assert.ok(nodes["#newProject"].hidden);
+      if (view === "projects") assert.match(list.textContent, /没有查看这些项目的权限/);
+      if (view === "today") assert.match(list.textContent, /只读/);
+    }
+  }
+});
+
+test("member goal cards and calendar blocks gate both button and drag paths, including foreign drop data", async () => {
+  const { nodes, tabs } = await openPage(null, "permissions-member");
+  const grid = nodes["#grid"];
+  for (const tab of tabs) {
+    tab.click();
+    await settled();
+    const cards = nodes["#goalList"].querySelectorAll(".goal");
+    const mine = cards.find((el) => el.dataset.goalId === "g1");
+    const theirs = cards.find((el) => el.dataset.goalId === "g5");
+    assert.ok(mine.draggable && mine.ondragstart && button(mine, "安排…"));
+    assert.equal(Boolean(button(mine, "调整…")), tab.dataset.view === "priority");
+    assert.ok(!theirs.draggable && !theirs.ondragstart);
+    assert.equal(theirs.querySelector("button"), undefined);
+    assert.equal(theirs.querySelector(".readOnly").textContent, "只读");
+    assert.match(theirs.title, /负责人/);
+  }
+  const mine = grid.querySelector("button");
+  assert.equal(mine.dataset.blockId, "tb_1");
+  assert.ok(mine.draggable && mine.ondragstart && mine.onclick);
+  const busy = grid.querySelectorAll("div").find((el) => el.dataset.blockId === "tb_2");
+  assert.match(busy.textContent, /^忙碌/);
+  assert.ok(!busy.draggable && !busy.ondragstart && !busy.onclick);
+  const slot = grid.querySelector(".slot");
+  for (const [kind, id] of [["goal", "g5"], ["block", "tb_2"]]) {
+    const dataTransfer = { getData: (key) => key.endsWith("-" + kind) ? id : "" };
+    await slot.ondrop({ currentTarget: slot, dataTransfer, preventDefault() {} });
+    assert.match(nodes["#log"].children[0].textContent, /没有权限/);
+    assert.doesNotMatch(nodes["#log"].textContent, /评审定价假设/);
+  }
+  mine.onclick({ clientX: 30, clientY: 100 });
+  nodes["#actor"].value = "guest";
+  nodes["#actor"].onchange();
+  assert.equal(grid.textContent, "");
+  assert.equal(document.body.querySelector(".popover"), undefined);
+  await settled();
+  assert.doesNotMatch(grid.textContent, /约三位种子用户访谈/);
+  assert.match(nodes["#goalList"].textContent, /有 6 个目标你没有查看权限/);
+  assert.doesNotMatch(nodes["#goalList"].textContent, /还没有目标/);
+});
+
+test("empty views, filtered views and failed reads are distinct, with a working retry and no stale calendar actions", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { nodes, tabs, buttons } = await openPage(base, "empty-and-retry");
+  assert.match(nodes["#calendarHint"].textContent, /没有安排/);
+  for (const tab of tabs) {
+    tab.click();
+    await settled();
+    assert.match(nodes["#goalList"].textContent, /还没有目标/);
+    assert.doesNotMatch(nodes["#goalList"].textContent, /没有查看权限|失败/);
+  }
+  await buttons.projects.onclick();
+  assert.match(nodes["#projectList"].textContent, /还没有项目/);
+  await buttons.reviews.onclick();
+  assert.match(nodes["#reviewList"].textContent, /还没有项目/);
+  await port.createProjectOnce("hidden", { title: "隐藏项目", ownerId: "other" });
+  await port.createGoalOnce("hidden", { title: "隐藏目标", ownerId: "other", visibility: "private" });
+  await port.createTimeBlockOnce("b", { title: "原安排", ownerId: "viewer", startMs: Date.now(), endMs: Date.now() + 3600000 });
+  await buttons.workbench.onclick();
+  const grid = nodes["#grid"];
+  grid.querySelector("button").onclick({ clientX: 20, clientY: 60 });
+  const { projects } = await port.loadSchema();
+  const read = projects.table.getRecords;
+  for (const [view, id, expected] of [
+    ["workbench", "#goalList", /有 1 个目标你没有查看权限/], ["today", "#today", /有 1 个目标你没有查看权限/],
+    ["projects", "#projectList", /没有查看这些项目的权限/], ["reviews", "#reviewList", /没有查看这些项目复盘的权限/],
+  ]) {
+    projects.table.getRecords = async () => { throw new Error("raw SDK error"); };
+    if (view === "workbench") tabs[0].click();
+    else await buttons[view].onclick();
+    await settled();
+    const list = nodes[id];
+    assert.match(list.textContent, /读取失败/);
+    assert.doesNotMatch(list.textContent, /raw SDK|隐藏|还没有|没有查看权限/);
+    assert.equal(document.body.querySelector(".popover"), undefined);
+    if (view === "workbench") {
+      assert.equal(grid.childElementCount, 0);
+      assert.match(nodes["#calendarHint"].textContent, /读取失败/);
+      assert.ok(nodes["#newGoal"].hidden);
+    }
+    projects.table.getRecords = read;
+    await button(list, "重试").onclick();
+    assert.match(list.textContent, expected);
+    assert.doesNotMatch(list.textContent, /读取失败|隐藏目标|隐藏项目|还没有目标/);
+    if (view === "workbench") assert.match(grid.textContent, /原安排/);
+  }
+});
+
+test("375px buttons schedule then move the same block across weeks, rejecting invalid and stale edits in Chinese", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-16T01:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { timezone: "America/Los_Angeles" });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  await port.createGoalOnce("g", { title: "<b>写周报</b>", ownerId: "viewer", bucket: "today" });
+  const { nodes, buttons, tabs } = await openPage(base, "mobile-move", 375);
+  await buttons.workbench.onclick();
+  tabs[1].click();
+  await settled();
+  button(nodes["#goalList"], "安排…").click();
+  const form = nodes["#scheduleForm"];
+  assert.equal(nodes["#moveEndDate"].disabled, true);
+  form.start.value = "09:15";
+  form.end.value = "09:00";
+  await submitDialog(form);
+  assert.ok(nodes["#form"].open);
+  assert.match(nodes["#formError"].textContent, /结束时间要晚于开始时间/);
+  assert.match(nodes["#log"].textContent, /结束时间要晚于开始时间/);
+  assert.equal((await port.listTimeBlocks()).length, 0);
+  form.end.value = "09:45";
+  await submitDialog(form);
+  const [original] = await port.listTimeBlocks();
+  assert.equal(original.source, "workbench_form");
+  assert.equal(nodes["#grid"].querySelector(".slot"), undefined);
+  await nodes["#calendarMode"].onclick();
+  assert.ok(nodes["#grid"].querySelector(".slot").ondrop);
+  assert.equal(nodes["#calendarMode"].textContent, "显示列表");
+  await nodes["#calendarMode"].onclick();
+  assert.equal(nodes["#grid"].querySelector(".slot"), undefined);
+  const openMove = () => {
+    const trigger = nodes["#grid"].querySelector("button");
+    assert.equal(trigger.dataset.blockId, original.id);
+    trigger.onclick({ currentTarget: trigger, clientX: 365, clientY: 500 });
+    button(document.body.querySelector(".popover"), "改时间…").click();
+    assert.ok(nodes["#form"].open);
+    assert.match(nodes["#formTitle"].textContent, /改时间.*<b>写周报<\/b>/);
+    assert.equal(nodes["#formTitle"].childElementCount, 0);
+    assert.ok(nodes["#repeatLabel"].hidden && nodes["#repeatFrequency"].disabled);
+    assert.equal(nodes["#moveEndDate"].disabled, false);
+  };
+  openMove();
+  assert.deepEqual([form.date.value, form.start.value, form.end.value], ["2026-12-15", "09:15", "09:45"]);
+  form.date.value = "2026-12-23";
+  form.date.onchange();
+  assert.equal(nodes["#moveEndDate"].value, "2026-12-23");
+  form.start.value = "23:45";
+  form.end.value = "00:30";
+  nodes["#moveEndDate"].value = "2026-12-24";
+  await Promise.all([submitDialog(form), submitDialog(form)]);
+  assert.equal(nodes["#form"].open, false);
+  const blocks = await port.listTimeBlocks();
+  assert.equal(blocks.length, 1);
+  const [moved] = blocks;
+  assert.equal(moved.id, original.id);
+  assert.equal(moved.goalId, original.goalId);
+  assert.equal(moved.revision, 2);
+  assert.equal(moved.startMs, Date.parse("2026-12-23T23:45-08:00"));
+  assert.equal(moved.endMs, Date.parse("2026-12-24T00:30-08:00"));
+  assert.match(nodes["#range"].textContent, /12-21/);
+  openMove();
+  assert.equal(nodes["#moveEndDate"].value, "2026-12-24");
+  form.date.value = "2026-12-24";
+  form.date.onchange();
+  assert.equal(nodes["#moveEndDate"].value, "2026-12-25");
+  const { timeBlocks } = await port.loadSchema();
+  await timeBlocks.table.setRecord(moved.id, { fields: { [timeBlocks.fields.get("title").id]: [{ text: "另一处修改" }] } });
+  await submitDialog(form);
+  assert.match(nodes["#log"].textContent, /别人刚改过，已刷新，请重试/);
+  assert.match(nodes["#grid"].textContent, /另一处修改/);
+  assert.equal((await port.getTimeBlock(moved.id)).startMs, moved.startMs);
+  assert.equal(nodes["#form"].open, false);
+  assert.doesNotMatch(nodes["#log"].textContent, /end_not_after_start|conflict/);
+});
+
+test("Today can move a single occurrence without rewriting its series or creating a second block", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  await port.createSeriesOnce("series", {
+    seriesId: "daily", title: "晨会", ownerId: "viewer", frequency: "daily", timezone: "Asia/Shanghai",
+    startLocal: "2026-12-15T08:05", durationMinutes: 15, endMode: "date", until: "2026-12-16",
+  });
+  const { nodes } = await openPage(base, "today-move", 320);
+  const [first, second] = await port.listTimeBlocks();
+  button(nodes["#today"], "改时间…").click();
+  assert.match(nodes["#formTitle"].textContent, /仅此一次/);
+  const form = nodes["#scheduleForm"];
+  assert.equal(form.start.value, "08:05");
+  form.start.value = "10:10";
+  form.end.value = "10:25";
+  await submitDialog(form);
+  const blocks = await port.listTimeBlocks();
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].occurrenceKey, first.occurrenceKey);
+  assert.equal(blocks[0].recurrenceException, "moved");
+  assert.deepEqual(blocks[1], second);
+  assert.match(nodes["#today"].textContent, /10:10–10:25/);
+});
+
+test("failed saves and join attempts use safe Chinese feedback and restore the controls", async () => {
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  const { nodes: join } = await openPage(base, "join-error");
+  const { members, goals } = await port.loadSchema();
+  const read = members.table.getRecords;
+  const fail = async () => { throw new Error("private SDK details"); };
+  members.table.getRecords = fail;
+  await join["#joinRun"].onclick();
+  assert.match(join["#joinStatus"].textContent, /加入失败.*保存失败/);
+  assert.equal(join["#joinRun"].disabled, false);
+  members.table.getRecords = read;
+  await port.addMemberOnce("viewer", "member");
+  const { nodes } = await openPage(base, "save-error");
+  nodes["#newGoal"].title.value = "草稿";
+  goals.table.getRecords = fail;
+  await nodes["#newGoal"].onsubmit({ preventDefault() {} });
+  await settled();
+  assert.equal(nodes["#newGoalSubmit"].disabled, false);
+  assert.equal(nodes["#newGoal"].title.value, "草稿");
+  assert.match(nodes["#log"].textContent, /保存失败/);
+  assert.doesNotMatch(nodes["#log"].textContent, /private SDK details|save_failed/);
+});
+
+test("a local storage failure is explicit, preserves session edits, and never overwrites an unreadable store", async () => {
+  let saved;
+  let writes = 0;
+  globalThis.localStorage = {
+    getItem: () => saved,
+    setItem(key, value) {
+      if (++writes > 1) throw new Error("storage unavailable");
+      saved = value;
+    },
+  };
+  const { nodes, tabs } = await openPage(null, "local-save-failed");
+  const form = nodes["#newGoal"];
+  form.title.value = "本页目标";
+  await form.onsubmit({ preventDefault() {} });
+  tabs[1].click();
+  await settled();
+  assert.equal(nodes["#storageHint"].hidden, false);
+  assert.match(nodes["#storageHint"].textContent, /保存失败.*当前页面/);
+  assert.match(nodes["#log"].textContent, /仅保存在本页/);
+  assert.match(nodes["#goalList"].textContent, /本页目标/);
+  saved = "{";
+  const broken = await openPage(null, "local-read-failed");
+  assert.match(broken.nodes["#storageHint"].textContent, /读取失败/);
+  assert.equal(writes, 2);
+});
+
+test("dragging uses the displayed revision and rescheduling a fresh block keeps its duration", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const duration = 45 * 60000;
+  const { block } = await port.createTimeBlockOnce("key", {
+    title: "整理", ownerId: "viewer", startMs: Date.now(), endMs: Date.now() + duration,
+  });
+  const { nodes } = await openPage(base, "drag-revision");
+  const grid = nodes["#grid"];
+  const drag = async () => {
+    const data = new Map();
+    const dataTransfer = { setData: (key, value) => data.set(key, value), getData: (key) => data.get(key) };
+    grid.querySelector("button").ondragstart({ dataTransfer });
+    const slot = grid.querySelector(".slot");
+    await slot.ondrop({ currentTarget: slot, dataTransfer, preventDefault() {} });
+    await settled();
+  };
+  await port.updateTimeBlockIfRevision("other", block.id, 1, { title: "已修改" });
+  await drag();
+  assert.match(nodes["#log"].textContent, /别人刚改过，已刷新，请重试/);
+  assert.equal((await port.getTimeBlock(block.id)).startMs, block.startMs);
+  await drag();
+  const moved = await port.getTimeBlock(block.id);
+  assert.equal(moved.title, "已修改");
+  assert.equal(moved.startMs, Date.parse("2026-12-14T07:00:00+08:00"));
+  assert.equal(moved.endMs - moved.startMs, duration);
 });

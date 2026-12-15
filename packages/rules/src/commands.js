@@ -17,7 +17,7 @@
 //   unknown    the outcome could not be confirmed (e.g. response lost);
 //              callers must reconcile(operationKey) instead of retrying blindly
 
-import { canCreateProject, canEditProject, canEditTimeBlock, canScheduleGoal, POLICY_VERSION } from "./policy.js";
+import { canCreateGoal, canCreateProject, canEditProject, canEditTimeBlock, canScheduleGoal, POLICY_VERSION } from "./policy.js";
 import { BUCKETS } from "./period-shift.js";
 import { QUADRANTS, TIERS } from "./priority.js";
 import { nextReviewFromCadence } from "./project.js";
@@ -111,7 +111,7 @@ export async function updateGoalPriority(port, actor, { goalId, importanceManual
  */
 export async function createGoal(port, actor, { title, bucket = "inbox", visibility = "project", operationKey }) {
   if (!operationKey) return receipt("rejected", { reason: "operation_key_required" });
-  if (!actor?.userId || actor.role === "guest" || actor.registered === false) return receipt("rejected", { operationKey, reason: "forbidden" });
+  if (!canCreateGoal(actor)) return receipt("rejected", { operationKey, reason: "forbidden" });
   const titleError = validateTitle(title);
   if (titleError) return receipt("rejected", { operationKey, reason: titleError });
   if (!BUCKETS.includes(bucket)) return receipt("rejected", { operationKey, reason: "invalid_bucket" });

@@ -129,6 +129,7 @@ export function createProjectCard(document, p, options = {}) {
   heading.append(node("h2", "", p.title || "未命名项目"), node("strong", "projectScore", `${p.score} 分`));
   const priority = node("div", "projectPriority");
   priority.append(node("strong", "tier", p.tier), node("span", "", label(QUADRANT, p.quadrant)), node("span", "hint", label(ATTENTION, p.attentionState)));
+  if (!p.editable) priority.append(node("span", "readOnly", "只读"));
   card.append(heading, priority);
   const pinned = p.tierPinned || p.quadrantPinned;
   if (pinned) {
@@ -157,7 +158,7 @@ export function createProjectCard(document, p, options = {}) {
   if (p.urgencyReason) details.append(node("p", "hint", `紧急度理由：${p.urgencyReason}`));
   details.append(createProjectReview(document, p, options));
   if (!stakeholdersAvailable) {
-    details.append(node("p", "hint", "请在上方升级数据表，启用相关人。"));
+    details.append(node("p", "hint", p.editable ? "请在上方升级数据表，启用相关人。" : "相关人功能尚未启用"));
   } else {
     const people = node("ul", "projectPeople");
     p.stakeholders.forEach((s, i) => {

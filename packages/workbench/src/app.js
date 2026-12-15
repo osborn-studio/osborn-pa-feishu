@@ -1,6 +1,6 @@
-// Workbench prototype. Three distinct interactions, never substituted for one another:
+// Workbench prototype. Scheduling creates a block, moving updates one in place:
 //   1. drag a goal from the right panel into a calendar slot   → scheduleGoal (source: workbench_drag)
-//   2. drag an existing block inside the calendar               → rescheduleBlock
+//   2. drag an existing block or choose "改时间…"               → rescheduleBlock
 //   3. click "安排…" and fill in a time                         → scheduleGoal (source: workbench_form)
 // Storage, chosen by the address:
 //   default        in-memory reference port backed by localStorage (synthetic
@@ -11,14 +11,16 @@
 
 import { createMemoryPort } from "../../rules/src/memory-port.js";
 import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, updateGoalPriority, joinWorkspace, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder, recordReview } from "../../rules/src/commands.js";
-import { canReadGoal, canScheduleGoal, canCreateProject, redactBlockForViewer } from "../../rules/src/policy.js";
+import { redactBlockForViewer } from "../../rules/src/policy.js";
 import { scoreGoal, compareGoals } from "../../rules/src/priority.js";
 import { BUCKETS, MAX_CATCH_UP_DAYS } from "../../rules/src/period-shift.js";
 import { runPeriodShift } from "../../rules/src/period-shift-run.js";
 import { cancelOccurrence, createSeries, editOccurrence, generateSeriesWindow } from "../../rules/src/series-run.js";
-import { addDays, DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
+import { addDays, DEFAULT_TIMEZONE, diffDays, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } from "./slots.js";
-import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-card.js";
+import { BUCKET_LABELS, createGoalDetails, createBucketSection, markGoalReadOnly } from "./goal-card.js";
+import { accessHint, hiddenGoalsHint, uiCapabilities, visibleGoals } from "./capabilities.js";
+import { reasonMessage, receiptReason } from "./reasons.js";
 import { createQuadrantMatrix, appendPriorityControl } from "./quadrant.js";
 import { createProjectCard, rankProjects } from "./project-card.js";
 import { createReviewForm, createReviewView } from "./review-view.js";
@@ -36,6 +38,7 @@ const STATUS_LABELS = { committed: "已保存", duplicate: "已存在（未重�
 
 let today = wallParts(Date.now(), TZ).date;
 let viewMonday = weekDays(today)[0];
+let showTimeGrid = false;
 let actorKey = "alice";
 let goalView = "board";
 let goalUpdatesAvailable = true;
@@ -45,12 +48,31 @@ let currentView = "workbench";
 let renderVersion = 0;
 let projectFeatures = projectFeaturesForPlan([]);
 const pendingDrops = new Map(); // operationKey -> {goalId, startMs, endMs, title}
+const $ = (sel) => document.querySelector(sel);
+
+// After a local storage failure keep this session in memory. Reloading a
+// stale snapshot on the next read would silently undo the user's last edit.
+let temporaryStore = false;
+function useTemporaryStore(message) {
+  temporaryStore = true;
+  const hint = $("#storageHint");
+  hint.textContent = `${message}，更改只在当前页面有效`;
+  hint.hidden = false;
+}
 
 function localPort() {
   const seed = buildSeed(viewMonday, TZ, today);
   const store = {
-    load() { try { return upgradePreview(JSON.parse(localStorage.getItem(STORE_KEY) || "null"), seed); } catch { return null; } },
-    save(s) { try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch { /* storage unavailable */ } },
+    load() {
+      if (temporaryStore) return null;
+      try { return upgradePreview(JSON.parse(localStorage.getItem(STORE_KEY) || "null"), seed); }
+      catch { useTemporaryStore("本地数据读取失败"); return null; }
+    },
+    save(s) {
+      if (temporaryStore) return;
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); }
+      catch { useTemporaryStore("本地数据保存失败"); }
+    },
   };
   const reviewerLabels = new Map(Object.values(ACTORS).map((a) => [a.userId, a.label]));
   return createMemoryPort(seed, { store, tz: TZ, reviewerLabels, faults: { latencyMs: 250 } });
@@ -60,28 +82,35 @@ const MODE = embeddedBitable() || new URLSearchParams(location.search).get("data
 let port = MODE === "local" ? localPort() : null;
 let baseActor = null; // resolved viewing user in base mode
 
-const $ = (sel) => document.querySelector(sel);
 const actor = () => ({ ...(baseActor || ACTORS[actorKey]), source: "workbench" });
 const fmtTime = (ms, tz = TZ) => { const p = wallParts(ms, tz); return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`; };
 const newKey = (prefix) => `${prefix}:${crypto.randomUUID()}`;
 // Receipts use the same timezone as the calendar, not the browser's.
 const fmtClock = (ms) => { const p = wallParts(ms, TZ); return [p.hour, p.minute, p.second].map((n) => String(n).padStart(2, "0")).join(":"); };
-const snapshotOf = (b) => ({ startMs: b.startMs, endMs: b.endMs, state: b.state });
 
 function logReceipt(label, r, retry) {
   // retry() re-sends the same operation key and resolves to a receipt.
   const li = document.createElement("li");
   li.className = `st-${r.status}`;
   li.dataset.status = r.status;
-  li.textContent = `${fmtClock(Date.now())} ${label} → ${STATUS_LABELS[r.status] || r.status}${r.reason ? `（${r.reason}）` : ""} · key=${(r.operationKey || "").slice(0, 18)}…`;
+  const reason = receiptReason(r);
+  const status = temporaryStore && r.status === "committed" ? "仅保存在本页" : STATUS_LABELS[r.status];
+  li.textContent = `${fmtClock(Date.now())} ${label} → ${status}${reason ? `（${reason}）` : ""}`;
   if (r.status === "unknown") {
+    const viewerId = actor().userId;
     const rec = document.createElement("button");
     rec.textContent = "对账";
     const again = document.createElement("button");
     again.textContent = "用同一键重试";
     const settle = (x) => { if (x.status !== "unknown") { rec.disabled = again.disabled = true; } };
     rec.onclick = async () => {
-      const x = await reconcile(port, r.operationKey);
+      let x;
+      try { x = await reconcile(port, r.operationKey); }
+      catch {
+        if (actor().userId === viewerId) logReceipt("对账", { status: "rejected", reason: "read_failed" });
+        return;
+      }
+      if (actor().userId !== viewerId) return;
       logReceipt("对账", x);
       settle(x);
       if (x.status !== "unknown") pendingDrops.delete(r.operationKey);
@@ -94,7 +123,7 @@ function logReceipt(label, r, retry) {
 }
 
 async function shiftOnOpen() {
-  if (!goalUpdatesAvailable || !canCreateGoals()) return;
+  if (!goalUpdatesAvailable || !uiCapabilities(actor()).canWrite) return;
   const viewer = actor();
   const messages = [];
   try {
@@ -114,28 +143,34 @@ async function shiftOnOpen() {
 }
 
 async function generateOnOpen() {
-  if (!seriesAvailable || !canCreateGoals()) return;
+  if (!seriesAvailable || !uiCapabilities(actor()).canWrite) return;
   const viewer = actor();
   try {
     const { created, failed } = await generateSeriesWindow(port, viewer, today);
-    if (!created || viewer.userId !== actor().userId) return;
-    if (["workbench", "today"].includes(currentView)) render();
+    if ((!created && !failed) || viewer.userId !== actor().userId) return;
+    if (created && ["workbench", "today"].includes(currentView)) render();
     const li = document.createElement("li");
     li.textContent = `${fmtClock(Date.now())} 重复系列已生成 ${created} 个安排${failed ? "，部分安排请刷新补齐" : ""}`;
     $("#log").prepend(li);
-  } catch { /* Opening the calendar must not depend on a successful series scan. */ }
+  } catch {
+    if (viewer.userId === actor().userId) logReceipt("重复系列", { status: "rejected", reason: "read_failed" });
+  }
 }
 
 // Runs one command with the fault checkboxes armed for it alone: whatever the
 // outcome (even a rejection before storage), the faults are cleared afterwards
 // so they never leak into a later, unrelated save. exec() must reuse its key.
-async function runCommand(label, exec) {
+async function runCommand(label, exec, viewerId = actor().userId) {
+  if (viewerId !== actor().userId) return { status: "rejected", reason: "viewer_changed" };
   port.faults.loseNextResponse = $("#lose").checked;
   port.faults.failNextBeforeCommit = $("#failBefore").checked;
   $("#lose").checked = $("#failBefore").checked = false;
   let r;
-  try { r = await exec(); } finally { port.faults.loseNextResponse = port.faults.failNextBeforeCommit = false; }
-  logReceipt(label, r, () => runCommand(label, exec));
+  try { r = await exec(); }
+  catch { r = { status: "rejected", reason: "save_failed" }; }
+  finally { port.faults.loseNextResponse = port.faults.failNextBeforeCommit = false; }
+  if (viewerId !== actor().userId) return r;
+  logReceipt(label, r, () => runCommand(label, exec, viewerId));
   render();
   return r;
 }
@@ -144,17 +179,17 @@ async function runSchedule(goal, range, operationKey, source) {
   pendingDrops.set(operationKey, { goalId: goal.id, ...range, title: goal.title });
   render();
   return runCommand(`${source === "workbench_drag" ? "拖入" : "表单安排"}「${goal.title}」${fmtTime(range.startMs)}`, async () => {
-    const r = await scheduleGoal(port, { ...actor(), source }, { goalId: goal.id, ...range, operationKey, timezone: TZ });
-    if (r.status !== "unknown") pendingDrops.delete(operationKey);
-    return r;
+    let r;
+    try {
+      r = await scheduleGoal(port, { ...actor(), source }, { goalId: goal.id, ...range, operationKey, timezone: TZ });
+      return r;
+    } finally {
+      if (r?.status !== "unknown") pendingDrops.delete(operationKey);
+    }
   });
 }
 
 // Quick-add: the goal is owned by the current viewer. Hidden for read-only viewers.
-function canCreateGoals() {
-  const a = actor();
-  return Boolean(a.userId) && a.role !== "guest" && a.registered !== false;
-}
 function setupNewGoal() {
   const f = $("#newGoal");
   for (const b of BUCKETS) f.bucket.append(new Option(BUCKET_LABELS[b], b));
@@ -191,23 +226,37 @@ function saveGoalPriority(goal, values, viewerId) {
   return runCardAction(`调整优先级「${goal.title}」`, updateGoalPriority, input, viewerId);
 }
 
+function appendHint(parent, message) {
+  if (!message) return;
+  const hint = document.createElement("p");
+  hint.className = "viewHint";
+  hint.textContent = message;
+  parent.append(hint);
+}
+
 function renderGoals(goals, projects) {
   const viewer = actor();
-  const projectById = new Map(projects.map((p) => [p.id, p]));
-  const visible = goals.filter((g) => !g.archived && canReadGoal(viewer, g, projectById.get(g.projectId)));
+  const { visible, hiddenCount } = visibleGoals(viewer, goals, projects);
   const list = $("#goalList");
   list.replaceChildren();
+  appendHint(list, accessHint(viewer, goalView));
+  appendHint(list, hiddenGoalsHint(hiddenCount));
+  if (!visible.length && !hiddenCount) appendHint(list, "还没有目标");
   const card = (g) => {
     const el = document.createElement("div");
     el.className = "goal";
-    el.draggable = true;
     el.dataset.goalId = g.id;
     el.append(createGoalDetails(document, g));
+    if (!g.schedulable) {
+      markGoalReadOnly(document, el, viewer);
+      return el;
+    }
+    el.draggable = true;
     const btn = document.createElement("button");
     btn.textContent = "安排…";
     btn.onclick = () => openForm(g);
     el.append(btn);
-    if (goalView === "priority" && goalUpdatesAvailable && canScheduleGoal(viewer, g, projectById.get(g.projectId))) {
+    if (goalView === "priority" && goalUpdatesAvailable) {
       appendPriorityControl(document, el, g, (values) => saveGoalPriority(g, values, viewer.userId));
     }
     el.addEventListener("dragstart", (e) => {
@@ -217,9 +266,12 @@ function renderGoals(goals, projects) {
     });
     return el;
   };
-  $("#newGoal").hidden = !canCreateGoals();
+  $("#newGoal").hidden = !uiCapabilities(viewer).canCreateGoal;
+  const hasAction = visible.some((g) => g.schedulable && (goalView === "board" || (!g.done && g.status !== "done")));
+  $("#scheduleHint").hidden = !hasAction;
   if (goalView === "priority") {
-    if (!goalUpdatesAvailable && canCreateGoals()) list.append("请先升级数据表，再调整优先级。");
+    if (visible.length && visible.every((g) => g.done || g.status === "done")) appendHint(list, "没有未完成的目标");
+    if (!goalUpdatesAvailable && hasAction) appendHint(list, "请先升级数据表，再调整优先级。");
     list.append(createQuadrantMatrix(document, visible, { renderCard: card }));
     return;
   }
@@ -231,49 +283,61 @@ function renderGoals(goals, projects) {
     items.forEach((g) => sec.append(card(g)));
     list.append(sec);
   }
-  if (!visible.length) {
-    list.textContent = canCreateGoals()
-      ? "还没有你能看到的目标。在上面输入一个目标名称并点“添加”，它就会出现在这里，然后可以拖进日历。"
-      : "当前身份没有可见目标（不是加载失败）。";
-  }
 }
 
 function renderCalendar(blocks) {
   const days = weekDays(viewMonday);
+  const compact = window.innerWidth < 480 && !showTimeGrid;
   $("#range").textContent = `${days[0].slice(5)} – ${days[6].slice(5)}`;
   const grid = $("#grid");
+  grid.classList.toggle("agenda", compact);
   grid.replaceChildren();
-  grid.append(Object.assign(document.createElement("div"), { className: "dayHead" }));
   const wd = ["一", "二", "三", "四", "五", "六", "日"];
-  days.forEach((d, i) => grid.append(Object.assign(document.createElement("div"), { className: `dayHead${d === today ? " today" : ""}`, textContent: `周${wd[i]} ${d.slice(5)}` })));
+  const dayLabel = (date, i) => `周${wd[i]} ${date.slice(5)}`;
   const n = slotsPerDay();
-  const hours = document.createElement("div");
-  hours.className = "hours";
-  hours.style.height = `${n * 22}px`;
-  for (let h = GRID.startHour; h <= GRID.endHour; h++) {
-    const l = document.createElement("div");
-    l.className = "hourLabel";
-    l.style.top = `${((h - GRID.startHour) * 60 / GRID.slotMinutes) * 22}px`;
-    l.textContent = `${h}:00`;
-    hours.append(l);
+  if (!compact) {
+    grid.append(Object.assign(document.createElement("div"), { className: "dayHead" }));
+    days.forEach((d, i) => grid.append(Object.assign(document.createElement("div"), {
+      className: `dayHead${d === today ? " today" : ""}`, textContent: dayLabel(d, i),
+    })));
+    const hours = document.createElement("div");
+    hours.className = "hours";
+    for (let h = GRID.startHour; h <= GRID.endHour; h++) {
+      const label = document.createElement("div");
+      label.className = "hourLabel";
+      label.style.top = `${(h - GRID.startHour) / (GRID.endHour - GRID.startHour) * 100}%`;
+      label.textContent = `${h}:00`;
+      hours.append(label);
+    }
+    grid.append(hours);
   }
-  grid.append(hours);
   const me = actor();
-  days.forEach((date) => {
+  const allowDrops = uiCapabilities(me).canWrite;
+  // Use the same displayed revision for a drag as for the move form.
+  const movable = new Map();
+  days.forEach((date, index) => {
     const col = document.createElement("div");
     col.className = "day";
     col.dataset.date = date;
-    for (let i = 0; i < n; i++) {
+    if (compact) {
+      const heading = document.createElement("h3");
+      heading.textContent = dayLabel(date, index);
+      heading.className = "agendaDay";
+      col.append(heading);
+    }
+    for (let i = 0; !compact && i < n; i++) {
       const slot = document.createElement("div");
       slot.className = "slot";
       slot.dataset.date = date;
       slot.dataset.slot = String(i);
-      slot.addEventListener("dragover", (e) => {
-        const t = e.dataTransfer.types;
-        if (t.includes(GOAL_MIME) || t.includes(BLOCK_MIME)) { e.preventDefault(); slot.classList.add("over"); }
-      });
-      slot.addEventListener("dragleave", () => slot.classList.remove("over"));
-      slot.addEventListener("drop", (e) => onDrop(e, date, i));
+      if (allowDrops) {
+        slot.addEventListener("dragover", (e) => {
+          const t = e.dataTransfer.types;
+          if (t.includes(GOAL_MIME) || t.includes(BLOCK_MIME)) { e.preventDefault(); slot.classList.add("over"); }
+        });
+        slot.addEventListener("dragleave", () => slot.classList.remove("over"));
+        slot.addEventListener("drop", (e) => onDrop(e, date, i, movable));
+      }
       col.append(slot);
     }
     grid.append(col);
@@ -283,9 +347,12 @@ function renderCalendar(blocks) {
   const placed = all
     .map((raw) => raw.pending ? raw : redactBlockForViewer(me, raw))
     .filter((b) => b && !(b.occurrenceKey && b.state === "cancelled"))
-    .map((b) => ({ b, p: blockPlacement(b, days, TZ) }))
+    .map((b) => ({ b, p: blockPlacement(b, days, TZ, compact ? { startHour: 0, endHour: 24 } : GRID) }))
     .filter((x) => x.p)
     .sort((x, y) => x.b.startMs - y.b.startMs);
+  const hint = $("#calendarHint");
+  hint.textContent = [accessHint(me, "calendar"), !placed.length && (compact ? "本周没有定时安排" : "本周显示时段内没有安排")].filter(Boolean).join("。");
+  hint.hidden = !hint.textContent;
   const lanesByDay = new Map(); // dayIndex -> array of lane end times
   for (const x of placed) {
     const lanes = lanesByDay.get(x.p.dayIndex) || [];
@@ -297,21 +364,25 @@ function renderCalendar(blocks) {
   }
   for (const { b, p, lane } of placed) {
     const laneCount = lanesByDay.get(p.dayIndex).length;
-    const el = document.createElement("div");
+    const { canMoveBlock } = uiCapabilities(me, { block: b, seriesAvailable });
+    const el = document.createElement(canMoveBlock ? "button" : "div");
     el.className = `block${b.busy ? " busy" : ""}${b.pending ? " pending" : ""} ${b.state || ""}`;
-    el.style.top = `${p.top * 100}%`;
-    el.style.height = `${Math.max(p.height * 100, 2)}%`;
-    el.style.left = `calc(${(lane / laneCount) * 100}% + 2px)`;
-    el.style.width = `calc(${100 / laneCount}% - 4px)`;
-    el.style.right = "auto";
+    if (!compact) {
+      el.style.top = `${p.top * 100}%`;
+      el.style.height = `${Math.max(p.height * 100, 2)}%`;
+      el.style.left = `calc(${(lane / laneCount) * 100}% + 2px)`;
+      el.style.width = `calc(${100 / laneCount}% - 4px)`;
+      el.style.right = "auto";
+    }
     el.dataset.blockId = b.id;
     const title = document.createElement("span");
     title.textContent = b.busy ? "忙碌" : b.pending ? `保存中：${b.title}` : b.occurrenceKey ? `↻ ${b.title}` : b.title;
     const small = document.createElement("small");
     small.textContent = `${fmtTime(b.startMs)}–${fmtTime(b.endMs)}${p.crossesMidnight ? " (+1)" : ""}${b.state === "done" ? " · 已完成" : ""}`;
     el.append(title, small);
-    const readOnlyOccurrence = b.occurrenceKey && (!seriesAvailable || b.state === "done");
-    if (!b.busy && !b.pending && b.state !== "cancelled" && !readOnlyOccurrence) {
+    if (canMoveBlock) {
+      movable.set(b.id, b);
+      el.type = "button";
       el.draggable = true;
       el.addEventListener("dragstart", (e) => { e.dataTransfer.setData(BLOCK_MIME, b.id); e.dataTransfer.effectAllowed = "move"; });
       el.addEventListener("click", (e) => openBlockMenu(e, b));
@@ -320,21 +391,36 @@ function renderCalendar(blocks) {
   }
 }
 
-async function onDrop(e, date, slotIndex) {
+async function onDrop(e, date, slotIndex, movable) {
   e.preventDefault();
   e.currentTarget.classList.remove("over");
   const goalId = e.dataTransfer.getData(GOAL_MIME);
   const blockId = e.dataTransfer.getData(BLOCK_MIME);
-  if (goalId) {
-    const goal = await port.getGoal(goalId);
-    if (!goal) return logReceipt("拖入", { status: "rejected", reason: "goal_not_found" });
-    await runSchedule(goal, slotToRange(date, slotIndex, TZ), newKey("drag"), "workbench_drag");
-  } else if (blockId) {
-    const block = await port.getTimeBlock(blockId);
-    const range = moveRange(block, date, slotIndex, TZ);
-    const args = { blockId, ...range, expectedRevision: block.revision, expected: snapshotOf(block), operationKey: newKey("move") };
-    await runCommand(`改期「${block.title}」→ ${date.slice(5)} ${fmtTime(range.startMs)}`, () => rescheduleBlock(port, actor(), args));
+  const viewer = actor();
+  const reject = (reason) => logReceipt(goalId ? "拖入" : "改时间", { status: "rejected", reason });
+  try {
+    if (goalId) {
+      const goal = await port.getGoal(goalId);
+      const project = goal?.projectId ? await port.getProject(goal.projectId) : null;
+      if (viewer.userId !== actor().userId) return;
+      if (!goal || goal.archived) return reject("goal_not_found");
+      if (!uiCapabilities(viewer, { goal, project }).canScheduleGoal) return reject("forbidden");
+      return runSchedule(goal, slotToRange(date, slotIndex, TZ), newKey("drag"), "workbench_drag");
+    }
+    if (blockId) {
+      const block = movable.get(blockId);
+      if (!uiCapabilities(viewer, { block, seriesAvailable }).canMoveBlock) return reject("forbidden");
+      return moveBlock(block, moveRange(block, date, slotIndex, TZ), newKey("move"), viewer.userId);
+    }
+  } catch {
+    if (viewer.userId === actor().userId) reject("read_failed");
   }
+}
+
+function moveBlock(block, range, operationKey, viewerId) {
+  return runCardAction(`改时间「${block.title}」`, rescheduleBlock, {
+    blockId: block.id, ...range, expectedRevision: block.revision, expected: block, operationKey,
+  }, viewerId);
 }
 
 const blockVersion = (b) => `${b.revision}|${b.startMs}|${b.endMs}|${b.state}`;
@@ -343,7 +429,7 @@ function closeStaleMenu(blocks) {
   const pop = document.querySelector(".popover[data-block-id]");
   if (!pop) return;
   const b = blocks.find((x) => x.id === pop.dataset.blockId);
-  if (!b || blockVersion(b) !== pop.dataset.version) pop.remove();
+  if (!uiCapabilities(actor(), { block: b, seriesAvailable }).canMoveBlock || blockVersion(b) !== pop.dataset.version) pop.remove();
 }
 
 function runBlockAction(block, command, viewerId) {
@@ -354,6 +440,8 @@ function runBlockAction(block, command, viewerId) {
 }
 
 function openBlockMenu(e, b) {
+  const access = uiCapabilities(actor(), { block: b, seriesAvailable });
+  if (!access.canMoveBlock) return;
   document.querySelector(".popover")?.remove();
   const pop = document.createElement("div");
   pop.className = "popover";
@@ -366,19 +454,25 @@ function openBlockMenu(e, b) {
     pop.append(btn);
   };
   const viewerId = actor().userId;
-  if (b.occurrenceKey) {
+  if (access.canEditSeries) {
     const heading = document.createElement("strong");
     heading.textContent = "重复系列";
     pop.append(heading);
-    button("修改时间…", () => openOccurrence(b, true));
+    button("编辑系列…", () => openOccurrence(b, true));
     button("取消…", () => openOccurrence(b, false));
   }
-  button("完成", () => runBlockAction(b, completeBlock, viewerId));
-  if (!b.occurrenceKey) button("取消安排", () => runBlockAction(b, cancelBlock, viewerId));
-  button("关闭");
+  button("改时间…", () => openMoveForm(b));
+  if (b.state !== "done") button("完成", () => runBlockAction(b, completeBlock, viewerId));
+  if (!access.canEditSeries) button("取消安排", () => runBlockAction(b, cancelBlock, viewerId));
+  const trigger = e.currentTarget;
+  button("关闭", () => trigger?.focus());
+  pop.onkeydown = (event) => {
+    if (event.key === "Escape") { pop.remove(); trigger?.focus(); }
+  };
   document.body.append(pop);
   pop.style.left = `${Math.max(8, Math.min(e.clientX, window.innerWidth - pop.offsetWidth - 8))}px`;
   pop.style.top = `${Math.max(8, Math.min(e.clientY, window.innerHeight - pop.offsetHeight - 8))}px`;
+  pop.querySelector("button").focus();
 }
 
 function occurrenceChanges(block) {
@@ -428,7 +522,7 @@ function openOccurrence(block, editing) {
       submit.textContent = "正在保存…";
       const r = await runCardAction(`${label}「${block.title}」`, editing ? editOccurrence : cancelOccurrence, input, viewerId);
       if (r.status === "rejected" || r.status === "conflict") {
-        $("#occurrenceError").textContent = r.reason || "安排已变化，请重新打开。";
+        $("#occurrenceError").textContent = receiptReason(r);
       } else $("#occurrenceDialog").close();
     } finally {
       submit.disabled = false;
@@ -447,20 +541,38 @@ function updateRepeatFields() {
   $("#until").required = dated;
   $("#until").min = $("#scheduleForm").date.value;
 }
-$("#repeatFrequency").onchange = $("#endMode").onchange = $("#scheduleForm").date.onchange = updateRepeatFields;
+$("#repeatFrequency").onchange = $("#endMode").onchange = updateRepeatFields;
 
 let formState = null;
-function openForm(goal) {
+function openMoveForm(block) {
+  openForm(null, block);
+}
+
+// Keep the end on the same relative day when moving an overnight block.
+function syncMoveDate() {
+  const date = $("#scheduleForm").date.value;
+  if (!formState?.block || !date || date === formState.date) return;
+  const end = $("#moveEndDate");
+  if (end.value) end.value = addDays(date, diffDays(formState.date, end.value));
+  formState.date = date;
+}
+$("#scheduleForm").date.onchange = () => { syncMoveDate(); updateRepeatFields(); };
+
+function openForm(goal, block = null) {
   // The operation key is minted when the form opens, so a double submit reuses it.
-  formState = { goal, operationKey: newKey("form"), viewerId: actor().userId };
+  const date = block ? wallParts(block.startMs, TZ).date : today;
+  formState = { goal, block, date, operationKey: newKey(block ? "move" : "form"), viewerId: actor().userId };
   const f = $("#scheduleForm");
-  $("#formTitle").textContent = `安排：${goal.title}`;
-  f.date.value = today;
-  f.start.value = "09:00";
-  f.end.value = "10:00";
+  $("#formTitle").textContent = block ? `改时间${block.occurrenceKey ? "（仅此一次）" : ""}：${block.title}` : `安排：${goal.title}`;
+  f.date.value = date;
+  f.start.value = block ? fmtTime(block.startMs) : "09:00";
+  f.end.value = block ? fmtTime(block.endMs) : "10:00";
+  $("#moveEndLabel").hidden = $("#moveEndDate").disabled = !block;
+  $("#moveEndDate").value = block ? wallParts(block.endMs, TZ).date : "";
+  $("#repeatLabel").hidden = Boolean(block);
   $("#repeatFrequency").value = "";
-  $("#repeatFrequency").disabled = !seriesAvailable || !canCreateGoals();
-  $("#repeatUpgrade").hidden = seriesAvailable;
+  $("#repeatFrequency").disabled = Boolean(block) || !seriesAvailable;
+  $("#repeatUpgrade").hidden = Boolean(block) || seriesAvailable;
   $("#endMode").value = "rolling";
   $("#until").value = "";
   updateRepeatFields();
@@ -473,11 +585,14 @@ $("#scheduleForm").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok" || !formState) return;
   e.preventDefault();
   const f = e.target;
-  const { goal, operationKey, viewerId } = formState;
+  const { goal, block, operationKey, viewerId } = formState;
+  if (viewerId !== actor().userId) return;
+  syncMoveDate();
   const date = f.date.value;
   const startLocal = `${date}T${f.start.value}`;
-  const range = { startMs: wallToInstant(startLocal, TZ), endMs: wallToInstant(`${date}T${f.end.value}`, TZ) };
-  const frequency = $("#repeatFrequency").value;
+  const endDate = block ? $("#moveEndDate").value : date;
+  const range = { startMs: wallToInstant(startLocal, TZ), endMs: wallToInstant(`${endDate}T${f.end.value}`, TZ) };
+  const frequency = !block && $("#repeatFrequency").value;
   submit.disabled = true;
   try {
     if (frequency && !seriesAvailable) {
@@ -486,16 +601,22 @@ $("#scheduleForm").addEventListener("submit", async (e) => {
     }
     $("#formError").textContent = "";
     submit.textContent = "正在保存…";
-    const r = frequency
-      ? await runCardAction(`重复安排「${goal.title}」`, createSeries, {
+    let r;
+    if (block) {
+      r = await moveBlock(block, range, operationKey, viewerId);
+    } else if (frequency) {
+      r = await runCardAction(`重复安排「${goal.title}」`, createSeries, {
         goalId: goal.id, startLocal, durationMinutes: (range.endMs - range.startMs) / 60_000,
         frequency, endMode: $("#endMode").value, until: $("#until").value, timezone: TZ, today, operationKey,
-      }, viewerId)
-      : await runSchedule(goal, range, operationKey, "workbench_form");
-    if (r.status === "rejected") { $("#formError").textContent = `未保存：${r.reason}`; return; }
+      }, viewerId);
+    } else {
+      r = await runSchedule(goal, range, operationKey, "workbench_form");
+    }
+    if (r.status === "rejected") { $("#formError").textContent = receiptReason(r); return; }
     $("#form").close();
-    viewMonday = weekDays(date)[0];
     formState = null;
+    if (r.status === "conflict") return; // Reopen on the refreshed revision.
+    viewMonday = weekDays(date)[0];
     render();
   } finally {
     submit.disabled = false;
@@ -507,8 +628,9 @@ for (const [dialog, submit] of [["#form", "#formSubmit"], ["#occurrenceDialog", 
 }
 
 async function renderWorkbench(version) {
+  if (!$("#goalList").childElementCount) $("#goalList").textContent = "正在读取目标…";
   const [goals, blocks, projects] = await Promise.all([
-    port.listGoals(), port.listTimeBlocks(), goalView === "priority" ? port.listProjects() : [],
+    port.listGoals(), port.listTimeBlocks(), port.listProjects(),
   ]);
   if (version !== renderVersion) return;
   renderGoals(goals, projects);
@@ -524,18 +646,6 @@ const projectActions = {
   addStakeholder: ["添加相关人", addStakeholder],
 };
 
-const cardErrors = {
-  invalid_conclusion: "请填写 1 到 2000 字的复盘结论",
-  invalid_series: "请检查标题、日期和时长，结束时间要晚于开始时间", block_done: "安排已完成", block_cancelled: "安排已取消",
-  invalid_priority: "请填写 0 到 100 的整数", goal_not_found_or_archived: "目标不存在或已归档",
-  forbidden: "没有操作权限", project_not_found: "项目不存在", empty_title: "请填写项目名称",
-  title_too_long: "项目名称最多 200 字", invalid_score: "分值应在 0 到 100 之间",
-  invalid_due_date: "截止日期无效", invalid_next_review: "复盘日期无效", invalid_attention_state: "关注状态无效",
-  pin_reason_required: "请填写置顶理由", pin_target_required: "请选择象限或等级",
-  invalid_quadrant: "象限无效", invalid_tier: "等级无效", invalid_label: "请填写相关人称呼",
-  invalid_sentiment: "态度无效", invalid_influence: "影响力应在 0 到 100 之间", invalid_next_touchpoint: "联系日期无效",
-};
-
 function runProjectAction(action, values, project) {
   const [label, command] = projectActions[action];
   const operationKey = newKey(action);
@@ -544,23 +654,7 @@ function runProjectAction(action, values, project) {
 }
 
 function runCardAction(label, command, input, viewerId) {
-  const { operationKey } = input;
-  return runCommand(label, async () => {
-    if (actor().userId !== viewerId) return { status: "rejected", operationKey, reason: "身份已切换" };
-    try {
-      const r = await command(port, actor(), input);
-      if (r.reason === "project_conflict") return { ...r, reason: "项目版本冲突，未覆盖项目日期" };
-      if (r.reason === "project_update_unconfirmed") return { ...r, reason: "项目日期更新未确认，请刷新查看" };
-      if (r.conflicts?.length) return { ...r, reason: `${r.conflicts.length} 个例外与重复规则冲突，请先核对` };
-      if (r.failed) return { ...r, reason: "部分安排未生成，请刷新补齐" };
-      if (r.created) return { ...r, reason: `生成 ${r.created} 个安排` };
-      if (r.status === "unknown") return { ...r, reason: "请先对账" };
-      if (r.status === "rejected") return { ...r, reason: cardErrors[r.reason] || "请检查输入后重试" };
-      return r;
-    } catch {
-      return { status: "rejected", operationKey, reason: "无法读取数据，请刷新后重试" };
-    }
-  });
+  return runCommand(label, () => command(port, actor(), input), viewerId);
 }
 
 function setupNewProject() {
@@ -581,22 +675,18 @@ function setupNewProject() {
 async function renderProjects(version) {
   const list = $("#projectList");
   const viewer = actor();
-  const canCreate = canCreateProject(viewer);
-  $("#newProject").hidden = !canCreate;
-  const hint = $("#projectHint");
-  hint.hidden = projectFeatures.stakeholdersAvailable;
-  hint.textContent = "本次评分未计入相关人热度。请在上方升级数据表。";
   if (!list.childElementCount) list.textContent = "正在读取项目…";
   const [projects, people, reviews] = await Promise.all([
     port.listProjects(), projectFeatures.stakeholdersAvailable ? port.listStakeholders() : [],
     projectFeatures.reviewsAvailable ? port.listReviews() : [],
   ]);
   if (version !== renderVersion) return;
+  const { canCreateProject } = uiCapabilities(viewer);
+  $("#newProject").hidden = !canCreateProject;
+  const hint = $("#projectHint");
+  hint.hidden = projectFeatures.stakeholdersAvailable || !canCreateProject;
+  hint.textContent = "本次评分未计入相关人热度。请在上方升级数据表。";
   const ranked = rankProjects(projects, people, viewer, Date.now(), TZ, reviews);
-  if (!ranked.length) {
-    list.textContent = canCreate ? "还没有项目。在上方输入名称，点击“新建项目”。" : "还没有项目。请联系管理员确认查看权限。";
-    return;
-  }
   const expanded = new Set([...list.querySelectorAll(".projectDetails[open]")].map((el) => el.parentElement.dataset.projectId));
   const cards = ranked.map((p) => {
     const card = createProjectCard(document, p, {
@@ -605,7 +695,10 @@ async function renderProjects(version) {
     if (expanded.has(p.id)) card.querySelector(".projectDetails").open = true;
     return card;
   });
-  list.replaceChildren(...cards);
+  list.replaceChildren();
+  appendHint(list, accessHint(viewer, "projects"));
+  if (!ranked.length) appendHint(list, projects.length ? "你没有查看这些项目的权限" : "还没有项目");
+  list.append(...cards);
 }
 
 function openReview(project) {
@@ -658,7 +751,7 @@ async function renderToday(version) {
   const show = () => list.replaceChildren(createTodayView(document, {
     ...projectFeatures, goals, blocks, projects, reviews, viewer, today, tz: TZ, pinnedId, seriesAvailable,
     temporaryPin: temporaryPins.has(key),
-    onSchedule: openForm, onRecord: openReview, onWorkbench: () => switchView("workbench"),
+    onSchedule: openForm, onMove: openMoveForm, onRecord: openReview, onWorkbench: () => switchView("workbench"),
     onComplete: (block) => runBlockAction(block, completeBlock, viewer.userId),
     onCancel: (block) => runBlockAction(block, cancelBlock, viewer.userId),
     onPin(id) {
@@ -676,6 +769,22 @@ async function renderToday(version) {
   show();
 }
 
+function showReadFailure(list, retryAction = render) {
+  list.textContent = reasonMessage("read_failed");
+  const retry = document.createElement("button");
+  retry.textContent = "重试";
+  retry.onclick = retryAction;
+  list.hidden = false;
+  list.append(retry);
+}
+
+function clearWorkbench() {
+  $("#grid").replaceChildren();
+  $("#goalList").replaceChildren();
+  $("#calendarHint").hidden = $("#scheduleHint").hidden = $("#newGoal").hidden = true;
+  document.querySelector(".popover")?.remove();
+}
+
 async function render() {
   if (!port) return;
   today = wallParts(Date.now(), TZ).date;
@@ -684,12 +793,12 @@ async function render() {
     await views[currentView](version);
   } catch {
     if (version !== renderVersion) return;
-    const list = $({ today: "#today", workbench: "#goalList", projects: "#projectList", reviews: "#reviewList" }[currentView]);
-    list.textContent = "读取失败，请检查数据表和权限。";
-    const retry = document.createElement("button");
-    retry.textContent = "重试";
-    retry.onclick = render;
-    list.append(retry);
+    if (currentView === "workbench") {
+      clearWorkbench();
+      showReadFailure($("#calendarHint"));
+    }
+    if (currentView === "projects") $("#newProject").hidden = $("#projectHint").hidden = true;
+    showReadFailure($({ today: "#today", workbench: "#goalList", projects: "#projectList", reviews: "#reviewList" }[currentView]));
   }
 }
 
@@ -711,6 +820,9 @@ function setupViews() {
     button.disabled = false;
     button.onclick = () => switchView(button.getAttribute("aria-controls"));
   }
+  window.matchMedia?.("(max-width: 479px)").addEventListener("change", () => {
+    if (currentView === "workbench") render();
+  });
   return window.innerWidth < 768 ? switchView("today") : render();
 }
 
@@ -726,18 +838,12 @@ function watchMidnight() {
 
 async function connectBase() {
   $("#dataTag").textContent = "连接当前多维表格…";
-  let bitable;
-  try {
-    bitable = await loadBitable();
-  } catch (e) {
-    throw new Error(`无法加载 Base SDK：${e.message}`);
-  }
+  const bitable = await loadBitable();
   // First run in this Base: offer to create the tables instead of failing.
   const plan = await withTimeout(planBaseSetup(bitable.base, MANIFEST), 30000, "检查数据表结构");
   const decision = classifySetupPlan(MANIFEST, plan);
   if (decision.blocking) { showSetup(bitable.base, plan); return false; }
   if (decision.upgrade) {
-    showUpgrade(bitable.base, decision.extraSteps);
     projectFeatures = projectFeaturesForPlan(decision.extraSteps);
     seriesAvailable = !decision.extraSteps.some((s) => s.table === "重复系列" || s.table === "时间安排");
   }
@@ -748,12 +854,14 @@ async function connectBase() {
   today = wallParts(Date.now(), TZ).date;
   viewMonday = weekDays(today)[0];
   const userId = await withTimeout(bitable.bridge.getUserId(), 8000, "读取当前用户 getUserId");
+  if (!userId) throw new Error(reasonMessage("no_user"));
   baseActor = await p.resolveActor(userId);
+  if (decision.upgrade && uiCapabilities(baseActor).canWrite) showUpgrade(bitable.base, decision.extraSteps);
   port = p;
   let timer = null;
   for (const [table, ...affected] of [
     [s.timeBlocks, "workbench", "today"], [s.goals, "workbench", "today"], [s.stakeholders, "projects"],
-    [s.projects, "projects", "reviews", "today"], [s.reviews, "projects", "reviews", "today"],
+    [s.projects, "projects", "reviews", "today", "workbench"], [s.reviews, "projects", "reviews", "today"],
   ]) {
     if (!table) continue;
     const t = table.table;
@@ -767,7 +875,7 @@ async function connectBase() {
   $("#dataTag").textContent = `当前多维表格 · ${baseActor.label}`;
   // Technical note for admins/debugging only, not shown to everyday users.
   $("#dataTag").title = "写入保证：无原子创建／无条件更新（去重收敛＋写后读回）";
-  if (!baseActor.registered) await showJoin(p);
+  if (uiCapabilities(baseActor).notJoined) await showJoin(p);
   return true;
 }
 
@@ -803,8 +911,8 @@ function bindSetup(base, button, status) {
       if (after.steps.length) throw new Error(`还有 ${after.steps.length} 步未完成`);
       status.textContent = "已完成，正在打开工作台…";
       location.reload();
-    } catch (e) {
-      status.textContent = `创建失败：${e.message}。请确认有管理权限。已创建的部分会保留，再点一次会接着创建。`;
+    } catch {
+      status.textContent = "创建失败，请检查数据表和管理权限。已创建的部分会保留，再点一次会接着创建。";
       button.disabled = false;
     }
   };
@@ -812,7 +920,7 @@ function bindSetup(base, button, status) {
 
 async function showJoin(p) {
   const bar = $("#join");
-  if (baseActor.canJoin === false) {
+  if (uiCapabilities(baseActor).inactive) {
     $("#joinText").textContent = "你在成员表里的账号已停用，目前只能查看。需要使用请联系管理员。";
     $("#joinRun").hidden = true;
     bar.hidden = false;
@@ -826,9 +934,9 @@ async function showJoin(p) {
   $("#joinRun").onclick = async () => {
     $("#joinRun").disabled = true;
     $("#joinStatus").textContent = "正在加入…";
-    const r = await joinWorkspace(p, baseActor);
+    const r = await joinWorkspace(p, baseActor).catch(() => ({ status: "rejected", reason: "save_failed" }));
     if (r.status === "committed" || r.status === "duplicate") { $("#joinStatus").textContent = "已加入，正在刷新…"; location.reload(); return; }
-    $("#joinStatus").textContent = `加入失败（${r.reason || r.status}）。请刷新后重试。`;
+    $("#joinStatus").textContent = r.status === "unknown" ? "加入结果未确认，请刷新查看" : `加入失败，${receiptReason(r)}`;
     $("#joinRun").disabled = false;
   };
   bar.hidden = false;
@@ -860,34 +968,55 @@ async function init() {
       // Fault injection and the self-test are diagnostics: Base admins only.
       // Only builds that opt in (the in-house table view) carry diagnostics;
       // the marketplace sidebar build never shows them.
-      const isAdmin = baseActor.registered && baseActor.role === "admin";
+      const { canUseDiagnostics } = uiCapabilities(baseActor);
       const diagnostics = globalThis.__osbornDiagnostics === true || !embeddedBitable();
-      $(".faults").hidden = !(isAdmin && diagnostics);
-      if (embeddedBitable() && isAdmin && diagnostics) $("#selftest").hidden = false;
-    } catch (e) {
+      $(".faults").hidden = !(canUseDiagnostics && diagnostics);
+      if (embeddedBitable() && canUseDiagnostics && diagnostics) $("#selftest").hidden = false;
+    } catch {
       $("#dataTag").textContent = "未连接";
-      $("#goalList").textContent = `${e.message}。工作台不会改用本地样例数据。请在多维表格插件中打开本页。`;
+      showReadFailure($("#calendarHint"), () => location.reload());
+      $("#goalList").textContent = "连接失败，请在多维表格插件中打开工作台。";
       return;
     }
   } else {
     for (const [k, a] of Object.entries(ACTORS)) sel.append(new Option(a.label, k));
     sel.onchange = () => {
       actorKey = sel.value;
-      document.querySelector(".popover")?.remove();
+      pendingDrops.clear();
+      clearWorkbench();
+      $(".faults").hidden = !uiCapabilities(actor()).canWrite;
+      $("#lose").checked = $("#failBefore").checked = false;
+      $("#newGoal").reset();
+      $("#newGoal").bucket.value = "today";
+      $("#newProject").hidden = $("#projectHint").hidden = true;
       $("#today").replaceChildren();
       $("#projectList").replaceChildren();
       $("#reviewList").replaceChildren();
-      if ($("#reviewDialog").open) $("#reviewDialog").close();
+      for (const id of ["#reviewDialog", "#form", "#occurrenceDialog"]) if ($(id).open) $(id).close();
+      formState = null;
       $("#reviewDialog").replaceChildren();
       $("#newProject").reset();
       $("#log").replaceChildren();
       render();
     };
   }
-  $("#prev").onclick = () => { viewMonday = addDays(viewMonday, -7); render(); };
-  $("#next").onclick = () => { viewMonday = addDays(viewMonday, 7); render(); };
+  const changeWeek = (offset) => {
+    document.querySelector(".popover")?.remove();
+    viewMonday = addDays(viewMonday, offset);
+    return render();
+  };
+  $("#prev").onclick = () => changeWeek(-7);
+  $("#next").onclick = () => changeWeek(7);
+  $("#calendarMode").onclick = () => {
+    showTimeGrid = !showTimeGrid;
+    $("#calendarMode").textContent = showTimeGrid ? "显示列表" : "显示时间格";
+    return changeWeek(0);
+  };
   $("#reload").onclick = () => location.reload();
-  $("#reset").onclick = () => { localStorage.removeItem(STORE_KEY); location.reload(); };
+  $("#reset").onclick = () => {
+    try { localStorage.removeItem(STORE_KEY); location.reload(); }
+    catch { useTemporaryStore("本地数据重置失败"); }
+  };
   $("#otherTab").onclick = async () => {
     const [first] = (await port.listTimeBlocks()).filter((b) => b.state !== "cancelled").sort((a, b) => a.startMs - b.startMs);
     if (!first) return;
