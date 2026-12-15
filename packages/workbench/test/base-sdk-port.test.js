@@ -122,6 +122,18 @@ test("reads goals with links, owners, selects and numbers", async () => {
   );
 });
 
+for (const tokens of [[undefined], ["a", "a"], ["a", "b", "a"]]) {
+  test(`SDK scan rejects incomplete pages with ${tokens.length === 1 ? "no token" : "repeated token " + tokens.join(",")}`, async () => {
+    const { port, blocks } = await setup();
+    let page = 0;
+    blocks.getRecords = async () => {
+      assert.ok(page < tokens.length, "scan continued past the invalid page");
+      return { records: [], hasMore: true, pageToken: tokens[page++] };
+    };
+    await assert.rejects(port.listTimeBlocks(), /时间安排.*未读完/);
+  });
+}
+
 test("SDK creates and shifts goals at instance midnight across a timezone offset change", async (t) => {
   const f = fakeBase();
   const tz = "America/Los_Angeles";
@@ -223,7 +235,7 @@ test("same operation key again → duplicate, still one row", async () => {
   assert.equal(blocks.records.size, 1);
 });
 
-test("two clients race on one key: both rows exist, every reader sees one, loser told duplicate", async () => {
+test("two clients race on one key: the loser cancels its own row and returns the planned winner", async () => {
   const { port, actor, blocks, f } = await setup();
   const fieldOp = f.fid(blocks, "operation_key");
   const ids = ["rec0001", "rec9999"]; // the other client gets the lower id
@@ -237,7 +249,9 @@ test("two clients race on one key: both rows exist, every reader sees one, loser
   assert.equal(r.status, "duplicate");
   assert.equal(r.block.id, "rec0001");
   assert.equal(blocks.records.size, 2, "atomicCreate=false: the platform allowed a second row");
-  assert.equal((await port.listTimeBlocks()).length, 1, "reads converge to the canonical row");
+  assert.equal(readSelect(blocks.records.get("rec9999")[f.fid(blocks, "state")]), "cancelled");
+  assert.equal(r.block.state, "planned");
+  assert.deepEqual(await port.listTimeBlocks(), [r.block], "reads converge to the canonical row");
 });
 
 test("reschedule with current revision commits and records last_operation_key", async () => {

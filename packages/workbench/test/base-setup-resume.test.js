@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { classifyInstall } from "../../installer/src/plan.js";
 import { MANIFEST } from "../../schema/manifest.js";
 import { readText, writeText } from "../src/base-sdk-port.js";
-import { applyBaseSetup, planBaseSetup } from "../src/base-setup.js";
+import { applyBaseSetup, planBaseSetup, readInstallSnapshot } from "../src/base-setup.js";
 import { emptyBase } from "./fake-base.js";
 
 const settings = MANIFEST.tables.find((t) => t.logical === "instance_settings");
@@ -96,11 +97,26 @@ test("an interrupted upgrade stays partial with its old version until successful
   }), /interrupted after links/);
   assert.deepEqual(setting(fake, "install_state"), { ...state, value: "schema_partial" });
   assert.deepEqual(setting(fake, "schema_version"), version);
+  const current = await readInstallSnapshot(base, MANIFEST);
+  assert.equal(classifyInstall(MANIFEST, "F1", current).state, "upgrade_available");
   await applyBaseSetup(base, MANIFEST);
   assertComplete(fake);
   assert.deepEqual(setting(fake, "instance_id"), instance);
   assert.deepEqual(setting(fake, "install_state"), state);
   assert.deepEqual(setting(fake, "schema_version"), { ...version, value: MANIFEST.schemaVersion });
+});
+
+test("a deleted seed can be restored from the upgrade banner without replacing other settings", async () => {
+  const fake = emptyBase({ pageLimit: 2 });
+  await applyBaseSetup(fake.base, MANIFEST, { timezone: "America/Los_Angeles" });
+  const before = settingsRows(fake).filter((r) => r.key !== "schema_version");
+  settingsTable(fake).records.delete(setting(fake, "schema_version").id);
+  const state = async () => classifyInstall(MANIFEST, "F1", await readInstallSnapshot(fake.base, MANIFEST)).state;
+  assert.equal(await state(), "upgrade_available");
+  await applyBaseSetup(fake.base, MANIFEST);
+  assertComplete(fake);
+  assert.equal(await state(), "ready");
+  for (const row of before) assert.deepEqual(setting(fake, row.key), row);
 });
 
 test("a conflicting field on readback leaves the old version and partial state until repaired", async () => {

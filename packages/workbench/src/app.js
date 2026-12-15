@@ -28,7 +28,7 @@ import { createTodayView } from "./today-view.js";
 import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
 import { classifyInstall, conflictReason, isCoreField } from "../../installer/src/plan.js";
-import { readInstallSnapshot, applyBaseSetup, persistBlockedUpgrade, projectFeaturesForPlan, PROFILE } from "./base-setup.js";
+import { readInstallSnapshot, applyBaseSetup, canResumeSetup, persistBlockedUpgrade, projectFeaturesForPlan, PROFILE } from "./base-setup.js";
 import { MANIFEST } from "../../schema/manifest.js";
 
 let TZ = DEFAULT_TIMEZONE;
@@ -877,7 +877,8 @@ async function connectBase() {
   TZ = p.timezone;
   today = wallParts(Date.now(), TZ).date;
   viewMonday = weekDays(today)[0];
-  if (blocked || (decision.state === "upgrade_available" && uiCapabilities(baseActor).canWrite)) showUpgrade(base, decision);
+  // The permission check must not hold up the workbench.
+  if (blocked || decision.state === "upgrade_available") void showUpgrade(base, decision, current);
   port = p;
   let timer = null;
   for (const [table, ...affected] of [
@@ -928,23 +929,34 @@ function showSetup(base, { state, core, extra, reasons }) {
     $("#setupTitle").textContent = "继续初始化工作台";
     $("#setupRun").textContent = "继续初始化";
   }
-  $("#setupDetail").textContent = steps.length
-    ? `将新建 ${tables.length} 张表${tables.length ? `（${tables.join("、")}）` : ""}，补 ${fields} 个字段。`
-    : "数据表已建好，请继续完成实例设置。";
+  $("#setupDetail").textContent = `将新建 ${tables.length} 张表${tables.length ? `（${tables.join("、")}）` : ""}，补 ${fields} 个字段。`;
   bindSetup(base, $("#setupRun"), $("#setupStatus"));
 }
 
-function showUpgrade(base, { state, extra, reasons }) {
+async function showUpgrade(base, { state, extra, reasons }, current) {
   $("#upgrade").hidden = false;
   if (state === "blocked_upgrade") {
     $("#upgradeDetail").textContent = ["升级已暂停，工作台只读。请管理员核对以下字段。", ...reasons].join("\n");
     offerRecheck($("#upgradeRefresh"));
     return;
   }
+  const button = $("#upgradeRun");
+  const detail = $("#upgradeDetail");
+  button.textContent = extra.length ? "升级数据表" : "继续初始化";
+  button.disabled = true;
+  detail.textContent = "正在检查实例设置权限…";
+  const { guest, inactive } = uiCapabilities(baseActor);
+  const allowed = !guest && !inactive &&
+    await withTimeout(canResumeSetup(base, MANIFEST, current), 8000, "检查实例设置权限").catch(() => false);
+  if (!allowed) {
+    detail.textContent = "原有功能可以继续使用。请管理员打开工作台完成初始化。";
+    return;
+  }
   const tables = extra.filter((s) => s.op === "create_table").map((s) => s.table);
   const changes = tables.length ? `新增${tables.join("、")}等表并补齐字段` : extra.length ? "补齐缺少的字段" : "更新实例设置";
-  $("#upgradeDetail").textContent = `将${changes}。已有业务数据会保留。`;
-  bindSetup(base, $("#upgradeRun"), $("#upgradeStatus"));
+  detail.textContent = `将${changes}。已有业务数据会保留。`;
+  bindSetup(base, button, $("#upgradeStatus"));
+  button.disabled = false;
 }
 
 function bindSetup(base, button, status) {

@@ -198,6 +198,7 @@ test("sidebar opens F0, resumes a failed upgrade, and wires F1 project actions t
   const legacy = createBaseSdkPort(base);
   await legacy.addMemberOnce("viewer", "member");
   await legacy.createProjectOnce("old", { title: "已有项目", ownerId: "viewer" });
+  base.getPermission = async () => true;
   const { nodes, buttons, reloads } = await openPage(base, "old");
   assert.equal(nodes["#setup"].hidden, true);
   assert.equal(nodes["#upgrade"].hidden, false);
@@ -252,20 +253,72 @@ test("sidebar opens F0, resumes a failed upgrade, and wires F1 project actions t
 
 const button = (parent, label) => parent.querySelectorAll("button").find((el) => el.textContent === label);
 
-test("a reload after all links but before the seed offers to finish setup", async () => {
+test("a viewer with settings permission can finish the seed from the mobile banner before joining", async () => {
   const { base } = emptyBase();
   await assert.rejects(applyBaseSetup(base, MANIFEST, {
     onStep({ done, total }) { if (done === total) throw new Error("paused"); },
   }), /paused/);
+  base.getPermission = async () => true;
   const { nodes, reloads } = await openPage(base, "resume-seed", 375);
-  assert.equal(nodes["#setup"].hidden, false);
-  assert.equal(nodes["#join"].hidden, true);
-  assert.match(nodes["#setupDetail"].textContent, /实例设置/);
-  await nodes["#setupRun"].onclick();
+  assert.ok(nodes["#setup"].hidden && !nodes["#today"].hidden);
+  assert.ok(!nodes["#upgrade"].hidden && !nodes["#upgradeRun"].disabled);
+  assert.match(nodes["#upgradeRun"].textContent, /继续初始化|升级数据表/);
+  await nodes["#upgradeRun"].onclick();
   assert.equal(reloads(), 1);
   const { settings } = await readInstallSnapshot(base, MANIFEST);
   assert.ok(settings.instance_id);
   assert.equal(settings.install_state, "schema_ready");
+  assert.equal(settings.schema_version, MANIFEST.schemaVersion);
+});
+
+test("a member can still schedule after an interrupted upgrade while missing features keep their upgrade hints", async () => {
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { profile: "F0" });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  await port.createGoalOnce("mine", { title: "已有目标", ownerId: "viewer" });
+  await assert.rejects(applyBaseSetup(base, MANIFEST, {
+    onStep() { throw new Error("paused"); },
+  }), /paused/);
+  const { nodes, buttons } = await openPage(base, "resume-member");
+  assert.ok(nodes["#setup"].hidden && !nodes["#workbench"].hidden);
+  assert.ok(button(nodes["#goalList"], "安排…"));
+  assert.ok(!nodes["#upgrade"].hidden && nodes["#upgradeRun"].disabled);
+  assert.match(nodes["#upgradeDetail"].textContent, /请管理员打开工作台完成初始化/);
+  await buttons.reviews.onclick();
+  assert.match(nodes["#reviewList"].textContent, /升级数据表/);
+  assert.equal(button(nodes["#reviewList"], "记录复盘"), undefined);
+});
+
+test("restoring a deleted seed requires both adding settings and editing install_state, even for an admin", async () => {
+  const fake = emptyBase();
+  const { base, tables } = fake;
+  await applyBaseSetup(base, MANIFEST);
+  await createBaseSdkPort(base).addMemberOnce("viewer", "admin");
+  const settings = tables.find((t) => t.name === "实例设置");
+  const key = settings.metas.find((f) => f.name === "key").id;
+  const value = settings.metas.find((f) => f.name === "value").id;
+  const row = (name) => [...settings.records].find(([, fields]) => fields[key][0].text === name)[0];
+  settings.records.delete(row("notifications_enabled"));
+  const writes = fake.writes;
+  for (const denied of ["Cell", "Record", null]) {
+    base.getPermission = async ({ entity, type, param }) => entity !== denied && param.tableId === settings.id &&
+      ((entity === "Record" && type === "addable") ||
+       (entity === "Cell" && type === "editable" && param.fieldId === value && param.recordId === row("install_state")));
+    const { nodes } = await openPage(base, "missing-setting-" + denied);
+    assert.ok(nodes["#setup"].hidden && !nodes["#newGoal"].hidden && !nodes["#upgrade"].hidden);
+    assert.equal(fake.writes, writes);
+    if (denied) {
+      assert.ok(nodes["#upgradeRun"].disabled);
+      assert.match(nodes["#upgradeDetail"].textContent, /请管理员打开工作台完成初始化/);
+    } else {
+      assert.ok(!nodes["#upgradeRun"].disabled);
+      await nodes["#upgradeRun"].onclick();
+      const snapshot = await readInstallSnapshot(base, MANIFEST);
+      assert.equal(snapshot.settings.notifications_enabled, "false");
+      assert.equal(snapshot.settings.install_state, "schema_ready");
+    }
+  }
 });
 
 test("core drift disables setup, explains the field and records the block only with settings permission", async () => {
@@ -397,6 +450,7 @@ test("a new conflict between opening and clicking upgrade disables the button an
   const fake = emptyBase();
   await applyBaseSetup(fake.base, MANIFEST, { profile: "F0" });
   await createBaseSdkPort(fake.base).addMemberOnce("viewer", "admin");
+  fake.base.getPermission = async () => true;
   const { nodes, reloads } = await openPage(fake.base, "drift-before-upgrade");
   const goals = fake.tables.find((t) => t.name === "目标任务");
   goals.metas.find((f) => f.name === "status").property.options.pop();
@@ -970,7 +1024,8 @@ test("read-only identities get the right notice and no write controls in any vie
     const { nodes, buttons, tabs } = await openPage(base, "readonly-" + role);
     assert.equal(nodes["#join"].hidden, role === "guest");
     if (role !== "guest") assert.equal(nodes["#joinRun"].hidden, role === "inactive");
-    assert.ok(nodes["#upgrade"].hidden);
+    assert.equal(nodes["#upgrade"].hidden, role !== "guest");
+    if (role === "guest") assert.ok(nodes["#upgradeRun"].disabled);
     assert.ok(nodes[".faults"].hidden);
     assert.match(nodes["#calendarHint"].textContent, notice);
     assert.match(nodes["#grid"].textContent, /忙碌/);

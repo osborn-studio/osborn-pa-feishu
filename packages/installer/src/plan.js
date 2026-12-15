@@ -93,6 +93,9 @@ export function conflictReason(conflict) {
     const target = actual ? `关联到了「${actual}」` : "的关联目标无法识别";
     return `${prefix} ${target}，应关联到「${expected}」。请改回或改名后刷新。`;
   }
+  if (actual === "missing_primary") {
+    return `「${table}」表缺少文本主字段 ${field}。请管理员给这张表改名后刷新，让工作台新建自己的表。`;
+  }
   return `${prefix} 类型被改成了 ${TYPE_LABELS[actual] || "其他类型"}，应为 ${TYPE_LABELS[expected]}。请改回或改名后刷新。`;
 }
 
@@ -113,10 +116,15 @@ export function planInstall(manifest, profile, current = { tables: [] }) {
     const primary = fields.find((f) => f.primary);
     if (!primary || primary.type !== "text") throw new Error(`${table.logical}: primary field must be text`);
     const have = existing.get(table.label);
+    // A label alone doesn't identify a workbench table.
+    if (have && have.get(primary.logical)?.type !== primary.type) {
+      conflicts.push({ table: table.label, field: primary.logical, expected: primary.type, actual: "missing_primary" });
+      continue;
+    }
     if (!have) createTables.push({ op: "create_table", table: table.label, logical: table.logical, primary: toFeishuField(primary, tablesByLogical) });
 
     for (const field of fields) {
-      if (field.primary && !have) continue;
+      if (field.primary) continue;
       const reason = deferredReason(field, tablesByLogical);
       if (reason) { deferred.push({ table: table.label, field: field.logical, reason }); continue; }
       const spec = toFeishuField(field, tablesByLogical);
@@ -157,12 +165,12 @@ export function classifyInstall(manifest, profile, current = { tables: [] }) {
   const tables = tablesForProfile(manifest, profile);
   const settings = current.settings;
   const seed = tables.find((t) => t.logical === "instance_settings")?.seed ?? [];
+  const needsSettings = settings && (settings.install_state !== "schema_ready" ||
+    settings.schema_version !== manifest.schemaVersion || seed.some(({ key }) => !Object.hasOwn(settings, key)));
   let state = "ready";
   if (conflicts.length) state = "blocked_upgrade";
   else if (!tables.some((t) => current.tables.some((c) => c.name === t.label))) state = "new";
-  else if (core.length || (settings && !Object.hasOwn(settings, "instance_id"))) state = "schema_partial";
-  else if (extra.length) state = "upgrade_available";
-  else if (settings && (settings.install_state === "schema_partial" || seed.some((r) => !Object.hasOwn(settings, r.key)))) state = "schema_partial";
-  else if (settings && (settings.schema_version !== manifest.schemaVersion || settings.install_state === "blocked_upgrade")) state = "upgrade_available";
+  else if (core.length) state = "schema_partial";
+  else if (extra.length || needsSettings) state = "upgrade_available";
   return { state, core, extra, conflicts, reasons: conflicts.map(conflictReason) };
 }

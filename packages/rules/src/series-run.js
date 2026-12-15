@@ -10,7 +10,8 @@ const owns = (actor, row) => actor.role === "admin" || row.ownerId === actor.use
 const validDate = (s) => typeof s === "string" && toLocalDate(s) === s;
 const validTime = (s) => /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 const validDuration = (n) => Number.isInteger(n) && n > 0 && n * 60_000 <= MAX_BLOCK_MS;
-const originalDate = (block) => block.occurrenceKey.slice(-10);
+const originalDate = (key) => key.slice(-10);
+const storedKey = (b) => b.occurrenceKey || (b.operationKey?.startsWith("occ:") ? b.operationKey.slice(4) : "");
 
 function validRule(s) {
   if (s.allDay || !Number.isSafeInteger(s.generation) || s.generation < 1) return false;
@@ -31,14 +32,24 @@ function createOccurrence(port, series, occurrence, exception) {
   });
 }
 
+// A racing writer can leave multiple physical rows for one occurrence.
+// Match the SDK's lowest-id choice for history and exception transfer.
+function canonicalOccurrences(blocks) {
+  const byKey = new Map();
+  for (const b of blocks) {
+    const key = storedKey(b);
+    if (!key) continue;
+    const current = byKey.get(key);
+    if (!current || b.id < current.id) byKey.set(key, b);
+  }
+  return byKey;
+}
+
 function occurrenceIndex(blocks) {
-  const keys = new Set();
+  const canonical = canonicalOccurrences(blocks);
   const exceptions = new Map();
   const history = new Map();
-  for (const b of blocks) {
-    const key = b.occurrenceKey;
-    if (!key) continue;
-    keys.add(key);
+  for (const [key, b] of canonical) {
     if (b.recurrenceException) exceptions.set(key, { type: b.recurrenceException, startMs: b.startMs, endMs: b.endMs });
     const parts = /^(.*)#g(\d+)@(\d{4}-\d{2}-\d{2})$/.exec(key);
     if (!parts) continue;
@@ -49,7 +60,7 @@ function occurrenceIndex(blocks) {
     if (prior?.state === "done" || prior?.generation >= Number(generation)) continue;
     dates.set(date, { ...b, generation: Number(generation) });
   }
-  return { keys, exceptions, history };
+  return { keys: new Set(canonical.keys()), exceptions, history };
 }
 
 async function fillWindow(port, rows, today) {
@@ -151,16 +162,25 @@ function splitChanges(old, cutoff, changes) {
 // Keep the most recent version of each original date across those segments.
 function scopedOccurrences(blocks, segments, cutoff) {
   const byId = new Map(segments.map((s) => [s.id, s]));
+  const canonical = canonicalOccurrences(blocks);
   const byDate = new Map();
   for (const b of blocks) {
     const s = byId.get(b.seriesId);
-    if (!s || !b.occurrenceKey) continue;
-    const date = originalDate(b);
-    if (date < cutoff || b.occurrenceKey !== occurrenceKey(s, date)) continue;
+    const key = storedKey(b);
+    if (!s || !key) continue;
+    const date = originalDate(key);
+    if (date < cutoff || key !== occurrenceKey(s, date)) continue;
     if (byDate.get(date)?.generation >= s.generation) continue;
-    byDate.set(date, { ...b, generation: s.generation, originalDate: date, exception: b.recurrenceException });
+    const row = canonical.get(key);
+    byDate.set(date, {
+      ...row, occurrenceKey: key, generation: s.generation, originalDate: date, exception: row.recurrenceException,
+    });
   }
-  return [...byDate.values()].filter((b) => b.state !== "done");
+  // A completed canonical occurrence protects its date, but its planned
+  // duplicates still need to be retired. Check each copy's own permissions.
+  const byKey = new Map([...byDate.values()].map((b) => [b.occurrenceKey, b]));
+  const copies = blocks.filter((b) => b.state !== "done" && byKey.has(storedKey(b)));
+  return { byKey, copies };
 }
 
 function planSplit(segments, cutoff, changes, stored) {
@@ -175,9 +195,9 @@ function planSplit(segments, cutoff, changes, stored) {
   const plans = segments.map((s) => splitSeries(s, cutoff, patch, stored));
   const { next } = plans.at(-1);
   return {
-    next, conflicts: plans.flatMap((p) => p.conflicts), supersede: plans.flatMap((p) => p.supersede),
+    next, conflicts: plans.flatMap((p) => p.conflicts),
     carryExceptions: plans.flatMap((p) => p.carryExceptions).map((ex) => ({
-      ...ex, to: occurrenceKey(next, ex.to.slice(-10)),
+      ...ex, to: occurrenceKey(next, originalDate(ex.to)),
     })),
   };
 }
@@ -185,7 +205,7 @@ function planSplit(segments, cutoff, changes, stored) {
 const conflict = (operationKey, conflicts = []) => receipt("conflict", { operationKey, conflicts });
 const retireKey = (key, row, latest) => row.id === latest.id ? key : `${key}:${row.id}`;
 
-async function applyChange(port, { operationKey, today }, segments, cutoff, stored, plan) {
+async function applyChange(port, { operationKey, today }, segments, cutoff, { byKey, copies }, plan) {
   const latest = segments.at(-1);
   const retired = await port.updateSeriesIfRevision(operationKey, latest.id, latest.revision, { retiredFrom: cutoff });
   if (retired.conflict) return conflict(operationKey);
@@ -199,9 +219,7 @@ async function applyChange(port, { operationKey, today }, segments, cutoff, stor
     next = (await port.createSeriesOnce(key, plan.next)).series;
     if (next.supersedes !== plan.next.supersedes || next.ownerId !== latest.ownerId) return conflict(operationKey);
   }
-  const byKey = new Map(stored.map((b) => [b.occurrenceKey, b]));
-  for (const key of plan?.supersede ?? byKey.keys()) {
-    const b = byKey.get(key);
+  for (const b of copies) {
     if (b.state === "cancelled") continue;
     // Superseded rows keep their links and exceptions as history.
     const patch = plan ? { state: "cancelled" } : { state: "cancelled", recurrenceException: "cancelled" };
@@ -222,7 +240,7 @@ async function changeSeries(port, actor, input, block, editing) {
   const rows = await port.listSeries();
   const selected = rows.find((s) => s.id === block.seriesId);
   if (!selected || !owns(actor, selected)) return reject(operationKey, "forbidden");
-  const date = originalDate(block);
+  const date = originalDate(block.occurrenceKey);
   if (!validDate(date) || occurrenceKey(selected, date) !== block.occurrenceKey) return reject(operationKey, "invalid_series");
   const cutoff = scope === "all" ? today : date;
   const related = rows.filter((s) => s.seriesId === selected.seriesId).sort((a, b) => a.generation - b.generation);
@@ -237,8 +255,8 @@ async function changeSeries(port, actor, input, block, editing) {
   if (segments.some((s) => !owns(actor, s))) return reject(operationKey, "forbidden");
   if (!segments.every(validRule)) return reject(operationKey, "invalid_series");
   const stored = scopedOccurrences(await port.listTimeBlocks({ allStored: true }), segments, cutoff);
-  if (stored.some((b) => !canEditTimeBlock(actor, b))) return reject(operationKey, "forbidden");
-  const plan = editing ? planSplit(segments, cutoff, changes, stored) : null;
+  if (stored.copies.some((b) => !canEditTimeBlock(actor, b))) return reject(operationKey, "forbidden");
+  const plan = editing ? planSplit(segments, cutoff, changes, [...stored.byKey.values()]) : null;
   if (plan?.conflicts.length) return conflict(operationKey, plan.conflicts);
   if (plan && !validRule(plan.next)) return reject(operationKey, "invalid_series");
   return guard(port, operationKey, () => applyChange(port, input, segments, cutoff, stored, plan));

@@ -172,6 +172,49 @@ test("cancel this, following and all preserve history and completed rows and nev
   }
 });
 
+test("following and all cancel every planned copy even when the canonical copy is done", async () => {
+  const { series, blocks: [first, second, third] } = await scheduled({ endMode: "date", until: day(2) });
+  const done = { ...second, state: "done" };
+  const operationOnly = { ...third, occurrenceKey: "" };
+  for (const scope of ["following", "all"]) {
+    const port = createMemoryPort({ series: [series], timeBlocks: [
+      { ...first, id: "z1" }, first, done, { ...second, id: "z2" },
+      operationOnly, { ...operationOnly, id: "z3" },
+    ] });
+    assert.equal((await cancelOccurrence(port, owner, action(first, "stop", scope))).status, "committed");
+    for (const id of [first.id, "z1", "z2", third.id, "z3"]) {
+      const block = await port.getTimeBlock(id);
+      assert.equal(block.state, "cancelled");
+      assert.equal(block.recurrenceException, "cancelled");
+    }
+    assert.deepEqual(await port.getTimeBlock(done.id), done);
+  }
+});
+
+test("a split supersedes both copies and carries only the lowest id's move", async () => {
+  const { series, blocks: [block] } = await scheduled({ endMode: "date", until: today });
+  const moved = { ...block, recurrenceException: "moved", startMs: instant(0, "13:00"), endMs: instant(0, "14:00") };
+  const port = createMemoryPort({ series: [series], timeBlocks: [{ ...block, id: "z" }, moved] });
+  const edit = { ...action(moved, "split", "following"), changes: { startTime: "10:00" } };
+  assert.equal((await editOccurrence(port, owner, edit)).status, "committed");
+  const rows = port.snapshot().timeBlocks;
+  assert.deepEqual(rows.filter((b) => b.seriesId === series.id).map((b) => b.state), ["cancelled", "cancelled"]);
+  assert.deepEqual(rows.filter((b) => b.state === "planned").map((b) => b.startMs), [moved.startMs]);
+});
+
+test("window recovery takes the predecessor exception from the lowest record id", async () => {
+  const { series, blocks: [block] } = await scheduled({ endMode: "date", until: today });
+  const next = { ...series, id: "next", generation: 2, supersedes: block.occurrenceKey };
+  const port = createMemoryPort({ series: [next], timeBlocks: [
+    { ...block, id: "z", state: "cancelled" },
+    { ...block, state: "cancelled", recurrenceException: "cancelled" },
+  ] });
+  await generateSeriesWindow(port, owner, today);
+  const recovered = port.snapshot().timeBlocks.find((b) => b.seriesId === next.id);
+  assert.equal(recovered.state, "cancelled");
+  assert.equal(recovered.recurrenceException, "cancelled");
+});
+
 test("only owners and admins can generate or act, and a series edit also checks the block owner", async () => {
   const { port, blocks } = await scheduled();
   const writes = port.log.length;

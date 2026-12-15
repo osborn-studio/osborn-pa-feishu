@@ -18,23 +18,34 @@ function apply(current, steps) {
 const installed = (profile = "F1") => apply({ tables: [] }, planInstall(manifest, profile).steps);
 const field = (current, table, name) => current.tables.find((t) => t.name === table).fields.find((f) => f.name === name);
 
-test("new ignores unrelated tables, partial includes a missing core field and interrupted seed", () => {
+test("new ignores unrelated tables, schema_partial requires a missing core table or field", () => {
   const other = { tables: [{ name: "数据表", fields: [] }] };
   const fresh = classifyInstall(manifest, "F1", other);
   assert.equal(fresh.state, "new");
   assert.equal(fresh.core.length, planInstall(manifest, "F0").steps.length);
   assert.equal(classifyInstall(manifest, "F1", apply(other, fresh.core.slice(0, 1))).state, "schema_partial");
   const current = installed();
-  current.settings = {};
-  assert.equal(classifyInstall(manifest, "F1", current).state, "schema_partial");
-  current.settings = { instance_id: "existing", install_state: "schema_partial" };
-  assert.equal(classifyInstall(manifest, "F1", current).state, "schema_partial");
-  delete current.settings;
   const goals = current.tables.find((t) => t.name === "目标任务");
   goals.fields = goals.fields.filter((f) => f.name !== "status");
   const partial = classifyInstall(manifest, "F1", current);
   assert.equal(partial.state, "schema_partial");
   assert.deepEqual(partial.core.map((s) => s.field.name), ["status"]);
+});
+
+test("complete core structure stays usable after an interrupted upgrade or a missing seed row", () => {
+  const current = installed();
+  const seed = manifest.tables.find((t) => t.logical === "instance_settings").seed;
+  const ready = Object.fromEntries(seed.map(({ key, value }) => [key, value]));
+  ready.install_state = "schema_ready";
+  const classify = (settings) => classifyInstall(manifest, "F1", { ...current, settings }).state;
+  assert.equal(classify(ready), "ready");
+  assert.equal(classify({ ...ready, install_state: "schema_partial" }), "upgrade_available");
+  assert.equal(classify({}), "upgrade_available");
+  for (const { key } of seed) {
+    const settings = { ...ready };
+    delete settings[key];
+    assert.equal(classify(settings), "upgrade_available", key);
+  }
 });
 
 test("F0 stays usable with F1 additions outstanding, including on shared tables", () => {
@@ -73,6 +84,19 @@ test("blocked_upgrade reports each managed type, option and link conflict before
   assert.match(reasons[0], /「目标任务」表的字段 status.*文本.*单选.*改名.*刷新/);
   assert.match(reasons[1], /「相关人」.*sentiment.*缺少.*supportive.*blocked.*刷新/);
   assert.match(reasons[2], /「复盘」.*project.*「目标任务」.*「项目」.*刷新/);
+});
+
+test("a matching table name without the expected text primary blocks adoption and explains how to rename", () => {
+  for (const [name, primary] of [["复盘", "conclusion"], ["相关人", "label"], ["重复系列", "title"], ["项目", "title"]]) {
+    for (const field of [{ name: "自定义", type: "text" }, { name: primary, type: "number" }]) {
+      const current = { tables: [{ name, fields: [field] }] };
+      const { state, core, extra, conflicts, reasons } = classifyInstall(manifest, "F1", current);
+      assert.equal(state, "blocked_upgrade", name);
+      assert.deepEqual(conflicts, [{ table: name, field: primary, expected: "text", actual: "missing_primary" }]);
+      assert.ok([...core, ...extra].every((step) => step.table !== name));
+      assert.match(reasons[0], new RegExp(`「${name}」.*${primary}.*管理员.*改名.*工作台.*新建`));
+    }
+  }
 });
 
 test("F0 fresh install creates the five F0 tables, then fields, links last", () => {

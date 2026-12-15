@@ -115,11 +115,32 @@ export async function readInstallSnapshot(base, manifest) {
   const id = current.tables.find((t) => t.name === settings?.label)?.id;
   if (id) {
     try {
-      const { rows } = await readSettings(base, id);
+      const { rows, valueId } = await readSettings(base, id);
       current.settings = Object.fromEntries([...rows].map(([key, row]) => [key, row.value]));
+      current.settingsMeta = { tableId: id, valueId, rows };
     } catch { /* Unknown settings are different from a successful empty read. */ }
   }
   return current;
+}
+
+function settingPermission(tableId, fieldId, recordId) {
+  return recordId
+    ? { entity: "Cell", type: "editable", param: { tableId, fieldId, recordId } }
+    : { entity: "Record", type: "addable", param: { tableId } };
+}
+
+// Setup always writes progress, changes the version only when needed, and
+// inserts missing seed rows. Check the actual cells, without a probe write.
+export async function canResumeSetup(base, manifest, current) {
+  if (!current.settingsMeta || !base.getPermission) return false;
+  const { tableId, valueId, rows } = current.settingsMeta;
+  const { seed } = manifest.tables.find((t) => t.logical === "instance_settings");
+  const keys = ["install_state"];
+  if (current.settings.schema_version !== manifest.schemaVersion) keys.push("schema_version");
+  const checks = keys.filter((key) => rows.has(key)).map((key) => settingPermission(tableId, valueId, rows.get(key).id));
+  if (seed.some(({ key }) => !rows.has(key))) checks.push(settingPermission(tableId, valueId));
+  const results = await Promise.all(checks.map((permission) => base.getPermission(permission)));
+  return results.every((allowed) => allowed === true);
 }
 
 // Settings are admin-only. The product role alone cannot authorize a Base
@@ -131,10 +152,7 @@ export async function persistBlockedUpgrade(base, manifest, current, actor) {
   if (!tableId || current.settings.install_state === "blocked_upgrade") return;
   try {
     const store = await readSettings(base, tableId);
-    const row = store.rows.get("install_state");
-    const permission = row
-      ? { entity: "Cell", type: "editable", param: { tableId, fieldId: store.valueId, recordId: row.id } }
-      : { entity: "Record", type: "addable", param: { tableId } };
+    const permission = settingPermission(tableId, store.valueId, store.rows.get("install_state")?.id);
     if (await base.getPermission(permission) === true) await writeSetting(store, "install_state", "blocked_upgrade");
   } catch { /* A denied or unconfirmed settings write must not hide the repair instructions. */ }
 }

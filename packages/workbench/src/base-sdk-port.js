@@ -5,8 +5,8 @@
 // update, see docs/plan §10 and decision D-3):
 //   atomicCreate: false       two clients racing on one operation_key can both
 //                             insert; reads collapse them to one canonical row
-//                             (lowest record id) and the losing writer is told
-//                             "duplicate", so every reader converges.
+//                             (lowest record id). A writer that loses on
+//                             read-back cancels its own row and returns "duplicate".
 //   conditionalUpdate: false  read-compare-write-readback. A stale revision is
 //                             rejected before writing; a concurrent writer
 //                             detected on read-back is reported as conflict.
@@ -127,17 +127,20 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     const { table, fields } = s[key];
     const byId = new Map([...fields.values()].map((m) => [m.id, m.name]));
     const rows = [];
+    const seenTokens = new Set();
     let pageToken;
-    do {
+    while (true) {
       const res = await table.getRecords({ pageSize: 200, pageToken });
       for (const r of res.records) {
         const named = {};
         for (const [fid, v] of Object.entries(r.fields || {})) if (byId.has(fid)) named[byId.get(fid)] = v;
         rows.push({ recordId: r.recordId, cells: named });
       }
-      pageToken = res.hasMore ? res.pageToken : undefined;
-    } while (pageToken);
-    return rows;
+      if (!res.hasMore) return rows;
+      pageToken = res.pageToken;
+      if (!pageToken || seenTokens.has(pageToken)) throw new Error(`${TABLES[key]}未读完，请重试。`);
+      seenTokens.add(pageToken);
+    }
   }
 
   function encode(key, values) {
@@ -517,9 +520,14 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       }
       const recordId = await sdkWrite(() => schema.timeBlocks.table.addRecord(encode("timeBlocks", values)));
       // Read back: another client may have inserted the same key concurrently.
-      const canon = canonicalByOperation(await blocksByOperation(operationKey)).get(operationKey);
+      const canon = canonicalByOperation(await sdkWrite(() => blocksByOperation(operationKey))).get(operationKey);
       if (!canon) throw new OutcomeUnknownError("created record not found on read-back");
-      return maybeLoseResponse({ created: canon.id === recordId, block: canon });
+      const created = canon.id === recordId;
+      if (!created) {
+        const cancelled = encode("timeBlocks", { state: selectValue("timeBlocks", "state", "cancelled") });
+        await sdkWrite(() => schema.timeBlocks.table.setRecord(recordId, cancelled));
+      }
+      return maybeLoseResponse({ created, block: canon });
     },
 
     // ---- members (self-service join) ----
