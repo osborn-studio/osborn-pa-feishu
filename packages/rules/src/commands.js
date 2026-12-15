@@ -165,6 +165,17 @@ export function snapshotMismatch(block, expected) {
   return ["startMs", "endMs", "state"].filter((k) => k in expected && expected[k] !== block[k]);
 }
 
+// A direct table edit can leave revision unchanged. Check the goal fields
+// used for the shift and its write permission against the original goal.
+export function goalSnapshotChanged(goal, expected) {
+  if (!expected) return false;
+  const fields = ["bucket", "lastShiftDate", "status", "archived", "ownerId", "projectId", "visibility"];
+  if (fields.some((key) => goal[key] !== expected[key])) return true;
+  const before = expected.assigneeIds || [];
+  const after = goal.assigneeIds || [];
+  return before.length !== after.length || before.some((id, i) => id !== after[i]);
+}
+
 async function updateBlock(port, actor, { blockId, expectedRevision, operationKey, expected, patch }) {
   if (!operationKey) return receipt("rejected", { reason: "operation_key_required" });
   if (!Number.isInteger(expectedRevision)) return receipt("rejected", { operationKey, reason: "expected_revision_required" });

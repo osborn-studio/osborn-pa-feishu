@@ -8,14 +8,16 @@
 // first and every write saves in the same synchronous step as its check, so
 // a stale tab gets a conflict instead of overwriting newer data.
 
-import { OutcomeUnknownError, snapshotMismatch } from "./commands.js";
+import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "./commands.js";
 import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "./project.js";
-import { DEFAULT_TIMEZONE } from "./time.js";
+import { DEFAULT_TIMEZONE, toLocalDate } from "./time.js";
 
 export function createMemoryPort(seed = {}, options = {}) {
   let goals, goalOperations, projects, stakeholders, projectKeys, blocks, operations, seq;
   const load = (s) => {
-    goals = new Map((s.goals || []).map((g) => [g.id, { revision: 1, ...g }]));
+    goals = new Map((s.goals || []).map((g) => [g.id, {
+      revision: 1, ...g, lastShiftDate: toLocalDate(g.lastShiftDate, options.tz),
+    }]));
     goalOperations = new Map(s.goalOperations || []); // operationKey -> goalId
     projects = new Map((s.projects || []).map((p) => [p.id, projectRecord(p, options.tz)]));
     stakeholders = new Map((s.stakeholders || []).map((s) => [s.id, stakeholderRecord(s, options.tz)]));
@@ -25,7 +27,8 @@ export function createMemoryPort(seed = {}, options = {}) {
     seq = Math.max(blocks.size, ...[...blocks.keys()].map((id) => Number(id.split("_")[1]) || 0));
   };
   const { store } = options;
-  load((store && store.load()) || seed);
+  const saved = store?.load();
+  load(saved || seed);
   const refresh = () => { const s = store && store.load(); if (s) load(s); };
   const save = () => { if (store) store.save(snapshot()); };
   const faults = { loseNextResponse: false, failNextBeforeCommit: false, nonAtomicCreate: Boolean(options.nonAtomicCreate), latencyMs: 0, ...options.faults };
@@ -52,7 +55,7 @@ export function createMemoryPort(seed = {}, options = {}) {
       operations: [...operations.entries()],
     };
   }
-  save();
+  if (!saved) save();
 
   async function maybeLoseResponse(result) {
     if (faults.loseNextResponse) {
@@ -165,23 +168,25 @@ export function createMemoryPort(seed = {}, options = {}) {
       const { owner, ...rest } = row;
       let id;
       do id = `goal_${++seq}`; while (goals.has(id));
-      const goal = { id, businessId, ...rest, revision: 1 };
+      const lastShiftDate = toLocalDate(row.lastShiftDate ?? Date.now(), options.tz);
+      const goal = { id, businessId, ...rest, lastShiftDate, revision: 1 };
       goals.set(goal.id, goal);
       save();
       log.push({ op: "createGoal", operationKey, id: goal.id });
       return maybeLoseResponse({ created: true, goal: clone(goal) });
     },
-    async updateGoalIfRevision(operationKey, id, expectedRevision, patch) {
+    async updateGoalIfRevision(operationKey, id, expectedRevision, patch, expected) {
       maybeFailBeforeCommit();
       refresh();
       const current = goals.get(id);
       if (!current) throw new Error(`goal not found: ${id}`);
       if (goalOperations.get(operationKey) === id) return maybeLoseResponse({ duplicate: true, goal: clone(current) });
-      if (current.revision !== expectedRevision) return { conflict: true, goal: clone(current) };
+      if (current.revision !== expectedRevision || goalSnapshotChanged(current, expected)) return { conflict: true, goal: clone(current) };
       const next = { ...current, revision: current.revision + 1 };
-      for (const key of ["importanceManual", "urgencyManual"]) {
+      for (const key of ["importanceManual", "urgencyManual", "bucket"]) {
         if (key in patch) next[key] = patch[key];
       }
+      if ("lastShiftDate" in patch) next.lastShiftDate = toLocalDate(patch.lastShiftDate, options.tz);
       goals.set(id, next);
       goalOperations.set(operationKey, id);
       save();

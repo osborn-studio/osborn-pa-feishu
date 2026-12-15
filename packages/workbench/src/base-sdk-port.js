@@ -16,7 +16,7 @@
 // Physical names: tables use the manifest labels, fields use the logical names
 // (see packages/installer/src/plan.js). Domain ids are Base record ids.
 
-import { OutcomeUnknownError, snapshotMismatch } from "../../rules/src/commands.js";
+import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "../../rules/src/commands.js";
 import { DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
 
@@ -166,6 +166,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     visibility: readSelect(c.visibility) || "project",
     status: readSelect(c.status) || "not_started",
     bucket: readSelect(c.bucket) || "inbox",
+    lastShiftDate: readDate(c.last_shift_date, tz),
     dueDate: readDate(c.due_date, tz),
     archived: c.archived === true,
     importanceManual: readNumber(c.importance_manual) ?? undefined,
@@ -210,6 +211,13 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
   }
 
   const writeDate = (date) => date ? wallToInstant(`${date}T00:00`, tz) : null;
+  function goalValues(p) {
+    const values = priorityValues(p);
+    if ("bucket" in p) values.bucket = selectValue("goals", "bucket", p.bucket);
+    if ("lastShiftDate" in p) values.last_shift_date = writeDate(p.lastShiftDate);
+    return values;
+  }
+
   function projectValues(p) {
     const values = priorityValues(p);
     const names = {
@@ -292,15 +300,15 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
   }
 
   // Check the last key before the revision so a lost response can be retried.
-  function revisionWriter(table, kind, decode, patchValues) {
-    return async (operationKey, id, expectedRevision, patch) => {
+  function revisionWriter(table, kind, decode, patchValues, snapshotChanged) {
+    return async (operationKey, id, expectedRevision, patch, expected) => {
       maybeFailBeforeCommit();
       const read = async () => (await scan(table)).find((r) => r.recordId === id);
       const row = await read();
       if (!row) throw new Error(`${kind} not found: ${id}`);
       const current = decode(row);
       if (readText(row.cells.last_operation_key) === operationKey) return maybeLoseResponse({ duplicate: true, [kind]: current });
-      if (current.revision !== expectedRevision) return { conflict: true, [kind]: current };
+      if (current.revision !== expectedRevision || snapshotChanged?.(current, expected)) return { conflict: true, [kind]: current };
       const data = encode(table, {
         ...patchValues(patch), revision: current.revision + 1, last_operation_key: writeText(operationKey),
       });
@@ -361,7 +369,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       });
     },
     updateProjectIfRevision: revisionWriter("projects", "project", toProject, projectValues),
-    updateGoalIfRevision: revisionWriter("goals", "goal", toGoal, priorityValues),
+    updateGoalIfRevision: revisionWriter("goals", "goal", toGoal, goalValues, goalSnapshotChanged),
     async listGoals() { return (await scan("goals")).map(toGoal); },
     async getTimeBlock(id) { return (await scan("timeBlocks")).map(toBlock).find((b) => b.id === id); },
     async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity } = {}) {
@@ -465,6 +473,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
         visibility: selectValue("goals", "visibility", row.visibility || "project"),
         status: selectValue("goals", "status", row.status || "not_started"),
         bucket: selectValue("goals", "bucket", row.bucket || "inbox"),
+        last_shift_date: writeDate(row.lastShiftDate ?? wallParts(Date.now(), tz).date),
         archived: false,
         importance_manual: 50,
         urgency_manual: 35,

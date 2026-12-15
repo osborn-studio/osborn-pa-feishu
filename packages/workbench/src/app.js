@@ -13,7 +13,8 @@ import { createMemoryPort } from "../../rules/src/memory-port.js";
 import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, updateGoalPriority, joinWorkspace, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
 import { canReadGoal, canScheduleGoal, canCreateProject, redactBlockForViewer } from "../../rules/src/policy.js";
 import { scoreGoal, compareGoals } from "../../rules/src/priority.js";
-import { BUCKETS } from "../../rules/src/period-shift.js";
+import { BUCKETS, MAX_CATCH_UP_DAYS } from "../../rules/src/period-shift.js";
+import { runPeriodShift } from "../../rules/src/period-shift-run.js";
 import { addDays, DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } from "./slots.js";
 import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-card.js";
@@ -42,7 +43,7 @@ let projectFeatures = projectFeaturesForPlan([]);
 const pendingDrops = new Map(); // operationKey -> {goalId, startMs, endMs, title}
 
 function localPort() {
-  const seed = buildSeed(viewMonday, TZ);
+  const seed = buildSeed(viewMonday, TZ, today);
   const store = {
     load() { try { return upgradePreview(JSON.parse(localStorage.getItem(STORE_KEY) || "null"), seed); } catch { return null; } },
     save(s) { try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch { /* storage unavailable */ } },
@@ -84,6 +85,26 @@ function logReceipt(label, r, retry) {
     again.onclick = async () => settle(await retry());
     li.append(rec, again);
   }
+  $("#log").prepend(li);
+}
+
+async function shiftOnOpen() {
+  if (!goalUpdatesAvailable || !canCreateGoals()) return;
+  const viewer = actor();
+  const messages = [];
+  try {
+    const { moved, skippedConflict, needsReview, failed } = await runPeriodShift(port, viewer, today, { tz: TZ });
+    if ((moved || skippedConflict) && currentView === "workbench") render();
+    if (moved) messages.push(`${moved} 个目标已顺延`);
+    if (skippedConflict) messages.push(`${skippedConflict} 个因已修改而跳过`);
+    if (needsReview.length) messages.push(`${needsReview.length} 个超过 ${MAX_CATCH_UP_DAYS} 天，请核对`);
+    if (failed) messages.push(`${failed} 个未确认，请刷新查看`);
+  } catch {
+    messages.push("读取失败，本次已跳过");
+  }
+  if (!messages.length || actor().userId !== viewer.userId) return;
+  const li = document.createElement("li");
+  li.textContent = `${fmtClock(Date.now())} 周期迁移：${messages.join("；")}`;
   $("#log").prepend(li);
 }
 
@@ -663,6 +684,7 @@ async function init() {
   setupNewGoal();
   setupNewProject();
   setupViews();
-  render();
+  await render();
+  await shiftOnOpen();
 }
 init();

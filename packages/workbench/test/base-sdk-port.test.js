@@ -58,7 +58,8 @@ function fakeBase() {
   ]);
   const goals = table("目标任务", [
     ["title", 1], ["business_id", 1], ["project", 18], ["accountable_owner", 11], ["assignees", 11], ["visibility", 3, ["private", "project"]],
-    ["status", 3, ["not_started", "in_progress", "done", "stalled"]], ["bucket", 3, ["inbox", "today", "this_week"]], ["due_date", 5], ["archived", 7],
+    ["status", 3, ["not_started", "in_progress", "done", "stalled"]], ["bucket", 3, ["inbox", "today", "tomorrow", "this_week"]],
+    ["last_shift_date", 5], ["due_date", 5], ["archived", 7],
     ["importance_manual", 2], ["urgency_manual", 2], ["last_operation_key", 1], ["revision", 2],
   ]);
   const blocks = table("时间安排", [["title", 1], ["business_id", 1], ["goal", 18], ["owner", 11], ["start_at", 5], ["end_at", 5], ["all_day", 7], ["timezone", 1], ["state", 3, ["planned", "done", "cancelled"]], ["operation_key", 1], ["last_operation_key", 1], ["source", 3, ["workbench_drag", "workbench_form", "import"]], ["revision", 2]]);
@@ -115,6 +116,32 @@ test("reads goals with links, owners, selects and numbers", async () => {
     { id: g.id, title: g.title, ownerId: g.ownerId, projectId: g.projectId, visibility: g.visibility, bucket: g.bucket, importanceManual: g.importanceManual, archived: g.archived },
     { id: "recG", title: "合成目标", ownerId: "ou_me", projectId: "recP", visibility: "project", bucket: "today", importanceManual: 80, archived: false },
   );
+});
+
+test("SDK creates and shifts goals at instance midnight across a timezone offset change", async (t) => {
+  const f = fakeBase();
+  const tz = "America/Los_Angeles";
+  t.mock.method(Date, "now", () => Date.parse("2026-11-02T03:00:00Z")); // Nov 1 locally
+  const port = createBaseSdkPort(f.base, { tz });
+  const actor = await port.resolveActor(f.me.id);
+  const goals = f.tables.get("目标任务");
+  const date = f.fid(goals, "last_shift_date");
+  assert.equal((await port.getGoal("recG")).lastShiftDate, null);
+  const { goal } = await createGoal(port, actor, { title: "写周报", bucket: "tomorrow", operationKey: "new" });
+  assert.equal(goal.lastShiftDate, "2026-11-01");
+  assert.equal(goals.records.get(goal.id)[date], Date.parse("2026-11-01T00:00:00-07:00"));
+
+  const patch = { bucket: "today", lastShiftDate: "2026-11-02" };
+  const key = `shift:${goal.id}:2026-11-02`;
+  const updated = { ...goal, ...patch, revision: 2 };
+  assert.deepEqual(await port.updateGoalIfRevision(key, goal.id, 1, patch), { duplicate: false, goal: updated });
+  const cells = goals.records.get(goal.id);
+  assert.equal(cells[date], Date.parse("2026-11-02T00:00:00-08:00"));
+  assert.equal(cells[f.fid(goals, "bucket")].text, "today");
+  assert.equal(readText(cells[f.fid(goals, "last_operation_key")]), key);
+  const reopened = createBaseSdkPort(f.base, { tz });
+  assert.deepEqual(await reopened.updateGoalIfRevision(key, goal.id, 1, patch), { duplicate: true, goal: updated });
+  assert.deepEqual((await reopened.listGoals()).find((g) => g.id === goal.id), updated);
 });
 
 test("SDK goal updates map both scores, preserve other cells and check the key before the revision", async () => {

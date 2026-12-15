@@ -66,7 +66,7 @@ async function openPage(base, name) {
   Object.assign(globalThis, {
     document: doc, window: { addEventListener() {} }, location: { reload() { reloads++; } },
     Option: class { constructor(text, value) { this.textContent = text; this.value = value; } },
-    __osbornBitable: { base, bridge: { async getUserId() { return "viewer"; } } },
+    __osbornBitable: base && { base, bridge: { async getUserId() { return "viewer"; } } },
   });
   await import(`../src/app.js?${name}`);
   await settled();
@@ -74,7 +74,111 @@ async function openPage(base, name) {
 }
 
 afterEach(() => {
-  for (const key of ["document", "window", "location", "Option", "__osbornBitable"]) delete globalThis[key];
+  for (const key of ["document", "window", "location", "Option", "localStorage", "__osbornBitable"]) delete globalThis[key];
+});
+
+test("Base renders before the shift completes, then refreshes the board with one receipt in the instance timezone", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-04T03:00:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { timezone: "America/Los_Angeles" });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { goal } = await port.createGoalOnce("due", {
+    title: "写周报", ownerId: "viewer", bucket: "tomorrow", lastShiftDate: "2026-11-02",
+  });
+  const { goals } = await port.loadSchema();
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const setRecord = goals.table.setRecord;
+  goals.table.setRecord = async (...args) => { await pending; return setRecord(...args); };
+
+  const { nodes } = await openPage(base, "shift");
+  assert.match(nodes["#goalList"].textContent, /明日.*写周报/);
+  assert.equal(nodes["#log"].childElementCount, 0);
+  release();
+  await settled();
+  assert.match(nodes["#goalList"].textContent, /今日.*写周报/);
+  assert.equal((await port.getGoal(goal.id)).lastShiftDate, "2026-11-03");
+  assert.equal(nodes["#log"].childElementCount, 1);
+  assert.match(nodes["#log"].textContent, /周期迁移：1 个目标已顺延/);
+
+  const again = await openPage(base, "shift-again");
+  assert.equal(again.nodes["#log"].childElementCount, 0);
+  assert.equal((await port.getGoal(goal.id)).revision, 2);
+});
+
+test("a direct Base bucket edit after planning keeps its value and gets one skip receipt even without a revision bump", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-03T00:00:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { goal } = await port.createGoalOnce("edit", {
+    title: "整理记录", ownerId: "viewer", bucket: "tomorrow", lastShiftDate: "2026-11-02",
+  });
+  const { goals } = await port.loadSchema();
+  const bucket = goals.fields.get("bucket");
+  const option = bucket.property.options.find((o) => o.name === "next_week");
+  const read = goals.table.getRecords;
+  let reads = 0;
+  goals.table.getRecords = async (args) => {
+    const rows = await read(args);
+    if (++reads === 2) { // first board render, then the planner's snapshot
+      await goals.table.setRecord(goal.id, { fields: { [bucket.id]: { id: option.id, text: option.name } } });
+    }
+    return rows;
+  };
+  const { nodes } = await openPage(base, "shift-conflict");
+  assert.deepEqual(await port.getGoal(goal.id), { ...goal, bucket: "next_week" });
+  assert.match(nodes["#goalList"].textContent, /下周.*整理记录/);
+  assert.equal(nodes["#log"].childElementCount, 1);
+  assert.match(nodes["#log"].textContent, /周期迁移：1 个.*修改.*跳过/);
+});
+
+test("Base skips the migration entirely for read-only viewers and before the F1 goal key upgrade", async (t) => {
+  for (const role of ["guest", "unregistered", "member"]) {
+    const { base } = emptyBase();
+    await applyBaseSetup(base, MANIFEST, { profile: role === "member" ? "F0" : "F1" });
+    const port = createBaseSdkPort(base);
+    if (role !== "unregistered") await port.addMemberOnce("viewer", role);
+    const { goals } = await port.loadSchema();
+    const reads = t.mock.method(goals.table, "getRecords");
+    const { nodes } = await openPage(base, `no-shift-${role}`);
+    assert.equal(reads.mock.callCount(), 1, "only the initial board read");
+    assert.equal(nodes["#log"].childElementCount, 0);
+  }
+});
+
+test("local preview anchors new samples, shifts saved goals once on open and reports overdue reviews", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-02T17:00:00Z")); // Nov 3 in Shanghai
+  let saved;
+  let writes = 0;
+  globalThis.localStorage = {
+    getItem: () => JSON.stringify(saved),
+    setItem(key, value) { saved = JSON.parse(value); writes++; },
+  };
+  const first = await openPage(null, "local-seed");
+  assert.ok(saved.goals.every((g) => g.lastShiftDate === "2026-11-03" && g.revision === 1));
+  assert.equal(first.nodes["#log"].childElementCount, 0);
+  Object.assign(saved.goals[0], { bucket: "tomorrow", lastShiftDate: "2026-11-02" });
+  saved.goals[1].lastShiftDate = "2026-10-01";
+  const { nodes } = await openPage(null, "local-shift");
+  assert.equal(saved.goals[0].bucket, "today");
+  assert.equal(saved.goals[1].lastShiftDate, "2026-10-01");
+  assert.equal(nodes["#log"].childElementCount, 1);
+  assert.match(nodes["#log"].textContent, /周期迁移：1 个目标已顺延.*1 个.*核对/);
+
+  // Navigating is not a fresh page load.
+  saved.goals[1].lastShiftDate = "2026-11-03";
+  Object.assign(saved.goals[2], { bucket: "tomorrow", lastShiftDate: "2026-11-02" });
+  nodes["#next"].onclick();
+  await settled();
+  assert.equal(saved.goals[2].bucket, "tomorrow");
+  saved.goals[2].lastShiftDate = "2026-11-03";
+  writes = 0;
+  const again = await openPage(null, "local-again");
+  assert.equal(writes, 0);
+  assert.equal(again.nodes["#log"].childElementCount, 0);
 });
 
 test("sidebar opens F0, resumes a failed upgrade, and wires F1 project actions to receipts", async () => {

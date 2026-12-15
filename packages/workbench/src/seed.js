@@ -19,10 +19,10 @@ export function upgradePreview(saved, seed) {
   return { ...saved, projects: [...projects.values()], stakeholders: seed.stakeholders };
 }
 
-export function buildSeed(monday, tz) {
+export function buildSeed(monday, tz, today = monday) {
   const day = (offset) => addDays(monday, offset);
   const goal = (id, title, extra) => ({
-    id, title, ownerId: "u_alice", visibility: "project", bucket: "this_week",
+    id, title, ownerId: "u_alice", visibility: "project", bucket: "this_week", lastShiftDate: today,
     importanceManual: 50, urgencyManual: 35, sampleKey: "demo-v1", ...extra,
   });
   const block = (id, goalId, title, ownerId, day, slot, minutes = 60) => {
