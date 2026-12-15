@@ -45,7 +45,7 @@ export function canScheduleGoal(actor, goal, project) {
 }
 
 export function canEditTimeBlock(actor, block) {
-  if (!actor || !block) return false;
+  if (!actor?.userId || actor.registered === false || !block) return false;
   if (actor.role === "guest") return false;
   if (actor.role === "admin") return true;
   return block.ownerId === actor.userId;

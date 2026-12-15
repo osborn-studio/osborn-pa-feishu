@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { createBaseSdkPort, canonicalByOperation, readText, readSelect } from "../src/base-sdk-port.js";
 import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal, updateGoalPriority, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
 import { createMemoryPort } from "../../rules/src/memory-port.js";
+import { generateSeriesWindow } from "../../rules/src/series-run.js";
+import { MANIFEST } from "../../schema/manifest.js";
+import { applyBaseSetup } from "../src/base-setup.js";
+import { emptyBase } from "./fake-base.js";
 
 // Fake of the Base JS SDK subset the port uses, with the SDK's cell shapes:
 // text = segments, select = {id,text}, user = [{id,name}], link = {recordIds,tableId}, datetime = ms.
@@ -440,4 +444,68 @@ test("SDK detects project write races and counts concurrent duplicate stakeholde
   assert.equal(r.stakeholder.sentiment, null, "a blank attitude must not add neutral heat");
   assert.equal(people.records.size, 2);
   assert.deepEqual(await port.listStakeholders(), [r.stakeholder]);
+});
+
+test("series are optional in an older Base", async () => {
+  const { port, actor, blocks } = await setup();
+  assert.deepEqual(await port.listSeries(), []);
+  assert.deepEqual(await generateSeriesWindow(port, actor, "2026-11-01"), { created: 0, failed: 0 });
+  assert.equal(blocks.records.size, 0);
+});
+
+test("series and occurrence fields survive reloads in both ports, including revision and operation checks", async () => {
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { timezone: "America/Los_Angeles" });
+  const sdk = createBaseSdkPort(base);
+  let saved;
+  const memory = () => createMemoryPort({}, { store: { load: () => saved, save: (s) => { saved = s; } } });
+  const row = {
+    seriesId: "review", generation: 2, title: "复盘", goalId: "goal", ownerId: "owner",
+    frequency: "weekly", timezone: "America/Los_Angeles", startLocal: "2026-11-01T09:00", allDay: false,
+    durationMinutes: 30, allDaySpanDays: null, endMode: "date", until: "2026-12-01",
+    retiredFrom: null, supersedes: "review#g1@2026-11-01", generatedUntil: null,
+  };
+  for (const port of [memory(), sdk]) {
+    const { created, series } = await port.createSeriesOnce("split:review:2", row);
+    assert.equal(created, true);
+    for (const [k, v] of Object.entries(row)) assert.equal(series[k], v, k);
+    assert.equal(series.revision, 1);
+    assert.deepEqual(await port.createSeriesOnce("split:review:2", { ...row, title: "忽略" }), { created: false, series });
+    assert.deepEqual(await port.createSeriesOnce("other", row), { created: false, series });
+    const patch = { generatedUntil: "2026-11-01", retiredFrom: "2026-11-02" };
+    const updated = await port.updateSeriesIfRevision("retire", series.id, 1, patch);
+    assert.equal(updated.duplicate, false);
+    assert.equal(updated.series.revision, 2);
+    assert.equal(updated.series.generatedUntil, patch.generatedUntil);
+    assert.equal(updated.series.retiredFrom, patch.retiredFrom);
+    const again = port === sdk ? createBaseSdkPort(base) : memory();
+    assert.deepEqual(await again.listSeries(), [updated.series]);
+    assert.equal((await again.updateSeriesIfRevision("retire", series.id, 1, patch)).duplicate, true);
+    assert.equal((await again.updateSeriesIfRevision("stale", series.id, 1, patch)).conflict, true);
+    for (const key of ["split:review:2", "retire"]) assert.deepEqual((await reconcile(again, key)).series, updated.series);
+
+    const occurrenceKey = "review#g2@2026-11-01";
+    const { block } = await again.createTimeBlockOnce(`occ:${occurrenceKey}`, {
+      title: row.title, ownerId: row.ownerId, goalId: row.goalId, startMs: T("09:00"), endMs: T("09:30"),
+      seriesId: series.id, occurrenceKey, recurrenceException: "moved", source: "generator",
+    });
+    assert.equal(block.seriesId, series.id);
+    assert.equal(block.occurrenceKey, occurrenceKey);
+    assert.equal(block.recurrenceException, "moved");
+    assert.equal(block.source, "generator");
+    const changed = { seriesId: series.id, occurrenceKey, state: "cancelled", recurrenceException: "cancelled" };
+    await again.updateTimeBlockIfRevision("cancel", block.id, 1, changed);
+    const read = await port.getTimeBlock(block.id);
+    for (const [k, v] of Object.entries(changed)) assert.equal(read[k], v, k);
+  }
+  const { series, goals, timeBlocks } = await sdk.loadSchema();
+  const [cells] = series.table.records.values();
+  const cell = (name) => cells[series.fields.get(name).id];
+  assert.equal(cell("goal").tableId, goals.id);
+  assert.deepEqual(cell("owner"), [{ id: "owner" }]);
+  assert.equal(cell("generated_until"), Date.parse("2026-11-01T00:00:00-07:00"));
+  assert.equal(cell("retired_from"), Date.parse("2026-11-02T00:00:00-08:00"));
+  const [block] = timeBlocks.table.records.values();
+  assert.equal(block[timeBlocks.fields.get("series").id].tableId, series.id);
+  assert.equal(block[timeBlocks.fields.get("recurrence_exception").id].text, "cancelled");
 });

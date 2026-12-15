@@ -43,14 +43,14 @@ export function validateTitle(title) {
   return null;
 }
 
-function receipt(status, extra = {}) {
+export function receipt(status, extra = {}) {
   return { contract: COMMAND_CONTRACT_VERSION, policy: POLICY_VERSION, status, ...extra };
 }
 
-const reject = (operationKey, reason) => receipt("rejected", { operationKey, reason });
+export const reject = (operationKey, reason) => receipt("rejected", { operationKey, reason });
 const validScore = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
 
-async function guard(port, operationKey, fn) {
+export async function guard(port, operationKey, fn) {
   try {
     return await fn();
   } catch (err) {
@@ -59,7 +59,7 @@ async function guard(port, operationKey, fn) {
   }
 }
 
-async function schedulableGoal(port, actor, goalId) {
+export async function schedulableGoal(port, actor, goalId) {
   const goal = await port.getGoal(goalId);
   if (!goal || goal.archived) return { reason: "goal_not_found_or_archived" };
   const project = goal.projectId ? await port.getProject(goal.projectId) : null;
@@ -144,10 +144,16 @@ export async function joinWorkspace(port, viewer) {
 // `expected` (optional): { startMs, endMs, state } as the caller last saw the
 // block. The port reports a conflict if any given field differs, so an edit
 // that did not bump revision is not silently overwritten.
-export async function rescheduleBlock(port, actor, { blockId, startMs, endMs, expectedRevision, operationKey, expected }) {
+export async function rescheduleBlock(port, actor, { blockId, startMs, endMs, title, expectedRevision, operationKey, expected }) {
   const timeError = validateTimeRange({ startMs, endMs });
   if (timeError) return receipt("rejected", { operationKey, reason: timeError });
-  return updateBlock(port, actor, { blockId, expectedRevision, operationKey, expected, patch: { startMs, endMs } });
+  const patch = { startMs, endMs };
+  if (title !== undefined) {
+    const error = validateTitle(title);
+    if (error) return reject(operationKey, error);
+    patch.title = String(title).trim();
+  }
+  return updateBlock(port, actor, { blockId, expectedRevision, operationKey, expected, patch });
 }
 
 export async function cancelBlock(port, actor, { blockId, expectedRevision, operationKey, expected }) {
@@ -162,7 +168,8 @@ export async function completeBlock(port, actor, { blockId, expectedRevision, op
 /** Fields of `expected` that differ from `block` (empty when it still matches). */
 export function snapshotMismatch(block, expected) {
   if (!expected || !block) return [];
-  return ["startMs", "endMs", "state"].filter((k) => k in expected && expected[k] !== block[k]);
+  return ["startMs", "endMs", "state", "title", "ownerId", "seriesId", "occurrenceKey", "recurrenceException"]
+    .filter((k) => k in expected && expected[k] !== block[k]);
 }
 
 // A direct table edit can leave revision unchanged. Check the goal fields
@@ -184,6 +191,13 @@ async function updateBlock(port, actor, { blockId, expectedRevision, operationKe
   if (!canEditTimeBlock(actor, block)) return receipt("rejected", { operationKey, reason: "forbidden" });
   if (block.state === "cancelled" && patch.state !== "cancelled") {
     return receipt("rejected", { operationKey, reason: "block_cancelled" });
+  }
+  if (block.occurrenceKey) {
+    if (block.state === "done" && patch.state !== "done") return reject(operationKey, "block_done");
+    if (patch.state === "cancelled") patch.recurrenceException = "cancelled";
+    if ("startMs" in patch && (patch.startMs !== block.startMs || patch.endMs !== block.endMs)) {
+      patch.recurrenceException = "moved";
+    }
   }
   return guard(port, operationKey, async () => {
     const result = await port.updateTimeBlockIfRevision(operationKey, blockId, expectedRevision, patch, expected);

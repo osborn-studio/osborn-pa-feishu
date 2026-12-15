@@ -10,10 +10,11 @@
 
 import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "./commands.js";
 import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "./project.js";
+import { findSeries, seriesRecord, uniqueSeries } from "./series-record.js";
 import { DEFAULT_TIMEZONE, toLocalDate } from "./time.js";
 
 export function createMemoryPort(seed = {}, options = {}) {
-  let goals, goalOperations, projects, stakeholders, projectKeys, blocks, operations, seq;
+  let goals, goalOperations, projects, stakeholders, projectKeys, seriesRows, blocks, operations, seq;
   const load = (s) => {
     goals = new Map((s.goals || []).map((g) => [g.id, {
       revision: 1, ...g, lastShiftDate: toLocalDate(g.lastShiftDate, options.tz),
@@ -22,6 +23,7 @@ export function createMemoryPort(seed = {}, options = {}) {
     projects = new Map((s.projects || []).map((p) => [p.id, projectRecord(p, options.tz)]));
     stakeholders = new Map((s.stakeholders || []).map((s) => [s.id, stakeholderRecord(s, options.tz)]));
     projectKeys = new Map(s.projectKeys || []); // projectId -> last update key
+    seriesRows = new Map((s.series || []).map((r) => [r.id, seriesRecord(r)]));
     blocks = new Map((s.timeBlocks || []).map((b) => [b.id, { revision: 1, ...b }]));
     operations = new Map(s.operations || []); // operationKey -> blockId
     seq = Math.max(blocks.size, ...[...blocks.keys()].map((id) => Number(id.split("_")[1]) || 0));
@@ -51,6 +53,7 @@ export function createMemoryPort(seed = {}, options = {}) {
       projectKeys: [...projectKeys.entries()],
       goals: [...goals.values()].map(clone),
       goalOperations: [...goalOperations.entries()],
+      series: [...seriesRows.values()].map(clone),
       timeBlocks: [...blocks.values()].map(clone),
       operations: [...operations.entries()],
     };
@@ -107,11 +110,41 @@ export function createMemoryPort(seed = {}, options = {}) {
       log.push({ op: "updateProject", operationKey, id, patch });
       return maybeLoseResponse({ duplicate: false, project: clone(next) });
     },
+    async listSeries() { refresh(); return uniqueSeries(seriesRows.values()).map(clone); },
+    async createSeriesOnce(operationKey, row) {
+      maybeFailBeforeCommit();
+      refresh();
+      const existing = findSeries(uniqueSeries(seriesRows.values()), operationKey, row);
+      if (existing) return maybeLoseResponse({ created: false, series: clone(existing) });
+      let id;
+      do id = `series_${++seq}`; while (seriesRows.has(id));
+      const series = seriesRecord({ ...row, id, operationKey, lastOperationKey: "", revision: 1 });
+      seriesRows.set(id, series);
+      save();
+      log.push({ op: "createSeries", operationKey, id });
+      return maybeLoseResponse({ created: true, series: clone(series) });
+    },
+    async updateSeriesIfRevision(operationKey, id, expectedRevision, patch) {
+      maybeFailBeforeCommit();
+      refresh();
+      const current = seriesRows.get(id);
+      if (!current) throw new Error(`series not found: ${id}`);
+      if (current.lastOperationKey === operationKey) return maybeLoseResponse({ duplicate: true, series: clone(current) });
+      if (current.revision !== expectedRevision) return { conflict: true, series: clone(current) };
+      const series = seriesRecord({
+        ...current, ...patch, id, seriesId: current.seriesId, generation: current.generation,
+        operationKey: current.operationKey, lastOperationKey: operationKey, revision: current.revision + 1,
+      });
+      seriesRows.set(id, series);
+      save();
+      log.push({ op: "updateSeries", operationKey, id, patch });
+      return maybeLoseResponse({ duplicate: false, series: clone(series) });
+    },
     async getTimeBlock(id) { refresh(); return clone(blocks.get(id)); },
     async listGoals() { refresh(); return [...goals.values()].map(clone); },
-    async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity } = {}) {
+    async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity, allStored = false } = {}) {
       refresh();
-      return [...blocks.values()].filter((b) => b.endMs > fromMs && b.startMs < toMs).map(clone);
+      return [...blocks.values()].filter((b) => allStored || (b.endMs > fromMs && b.startMs < toMs)).map(clone);
     },
     async findOperation(operationKey) {
       refresh();
@@ -119,6 +152,8 @@ export function createMemoryPort(seed = {}, options = {}) {
       if (id) return { block: clone(blocks.get(id)) };
       const goalId = goalOperations.get(operationKey);
       if (goalId) return { goal: clone(goals.get(goalId)) };
+      const series = uniqueSeries(seriesRows.values()).find((s) => s.operationKey === operationKey || s.lastOperationKey === operationKey);
+      if (series) return { series: clone(series) };
       const project = uniqueByBusinessId([...projects.values()]).find((p) => p.businessId === `p:${operationKey}` || projectKeys.get(p.id) === operationKey);
       if (project) return { project: clone(project) };
       const stakeholder = uniqueByBusinessId([...stakeholders.values()]).find((s) => s.businessId === `s:${operationKey}`);
@@ -141,7 +176,8 @@ export function createMemoryPort(seed = {}, options = {}) {
       operations.set(operationKey, id);
       save();
       log.push({ op: "create", operationKey, id });
-      if (faults.latencyMs && !faults.nonAtomicCreate) await sleep(faults.latencyMs);
+      // The preview delay animates individual drops, not every row of a window.
+      if (faults.latencyMs && !faults.nonAtomicCreate && row.source !== "generator") await sleep(faults.latencyMs);
       return maybeLoseResponse({ created: true, block: clone(block) });
     },
     async updateTimeBlockIfRevision(operationKey, id, expectedRevision, patch, expected) {

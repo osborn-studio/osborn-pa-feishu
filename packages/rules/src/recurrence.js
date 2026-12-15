@@ -125,8 +125,10 @@ export function splitSeries(oldSeries, cutoffDate, changes, storedOccurrences = 
   }
   const errors = validateSeries(next);
   if (errors.length) throw new Error(`invalid new generation: ${errors.join("; ")}`);
+  // "All" can retire a weekly rule on a non-occurrence day. Compare to
+  // the actual cadence, not the weekday on which the editor was opened.
   const sameCadence = next.frequency === oldSeries.frequency
-    && weekdayOf(next.startLocal.slice(0, 10)) === weekdayOf(cutoffDate);
+    && (next.frequency === "daily" || weekdayOf(next.startLocal.slice(0, 10)) === weekdayOf(oldSeries.startLocal.slice(0, 10)));
   const supersede = [];
   const carryExceptions = [];
   const conflicts = [];

@@ -15,6 +15,7 @@ import { canReadGoal, canScheduleGoal, canCreateProject, redactBlockForViewer } 
 import { scoreGoal, compareGoals } from "../../rules/src/priority.js";
 import { BUCKETS, MAX_CATCH_UP_DAYS } from "../../rules/src/period-shift.js";
 import { runPeriodShift } from "../../rules/src/period-shift-run.js";
+import { cancelOccurrence, createSeries, editOccurrence, generateSeriesWindow } from "../../rules/src/series-run.js";
 import { addDays, DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } from "./slots.js";
 import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-card.js";
@@ -36,6 +37,7 @@ let viewMonday = weekDays(today)[0];
 let actorKey = "alice";
 let goalView = "board";
 let goalUpdatesAvailable = true;
+let seriesAvailable = true;
 const views = { workbench: renderWorkbench, projects: renderProjects };
 let currentView = "workbench";
 let renderVersion = 0;
@@ -57,7 +59,7 @@ let baseActor = null; // resolved viewing user in base mode
 
 const $ = (sel) => document.querySelector(sel);
 const actor = () => ({ ...(baseActor || ACTORS[actorKey]), source: "workbench" });
-const fmtTime = (ms) => { const p = wallParts(ms, TZ); return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`; };
+const fmtTime = (ms, tz = TZ) => { const p = wallParts(ms, tz); return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`; };
 const newKey = (prefix) => `${prefix}:${crypto.randomUUID()}`;
 // Receipts use the same timezone as the calendar, not the browser's.
 const fmtClock = (ms) => { const p = wallParts(ms, TZ); return [p.hour, p.minute, p.second].map((n) => String(n).padStart(2, "0")).join(":"); };
@@ -106,6 +108,19 @@ async function shiftOnOpen() {
   const li = document.createElement("li");
   li.textContent = `${fmtClock(Date.now())} 周期迁移：${messages.join("；")}`;
   $("#log").prepend(li);
+}
+
+async function generateOnOpen() {
+  if (!seriesAvailable || !canCreateGoals()) return;
+  const viewer = actor();
+  try {
+    const { created, failed } = await generateSeriesWindow(port, viewer, today);
+    if (!created || viewer.userId !== actor().userId) return;
+    if (currentView === "workbench") render();
+    const li = document.createElement("li");
+    li.textContent = `${fmtClock(Date.now())} 重复系列已生成 ${created} 个安排${failed ? "，部分安排请刷新补齐" : ""}`;
+    $("#log").prepend(li);
+  } catch { /* Opening the calendar must not depend on a successful series scan. */ }
 }
 
 // Runs one command with the fault checkboxes armed for it alone: whatever the
@@ -264,7 +279,7 @@ function renderCalendar(blocks) {
   const all = [...blocks, ...[...pendingDrops.entries()].map(([k, p]) => ({ id: k, pending: true, ownerId: me.userId, state: "planned", ...p }))];
   const placed = all
     .map((raw) => raw.pending ? raw : redactBlockForViewer(me, raw))
-    .filter(Boolean)
+    .filter((b) => b && !(b.occurrenceKey && b.state === "cancelled"))
     .map((b) => ({ b, p: blockPlacement(b, days, TZ) }))
     .filter((x) => x.p)
     .sort((x, y) => x.b.startMs - y.b.startMs);
@@ -288,11 +303,12 @@ function renderCalendar(blocks) {
     el.style.right = "auto";
     el.dataset.blockId = b.id;
     const title = document.createElement("span");
-    title.textContent = b.busy ? "忙碌" : b.pending ? `保存中：${b.title}` : b.title;
+    title.textContent = b.busy ? "忙碌" : b.pending ? `保存中：${b.title}` : b.occurrenceKey ? `↻ ${b.title}` : b.title;
     const small = document.createElement("small");
     small.textContent = `${fmtTime(b.startMs)}–${fmtTime(b.endMs)}${p.crossesMidnight ? " (+1)" : ""}${b.state === "done" ? " · 已完成" : ""}`;
     el.append(title, small);
-    if (!b.busy && !b.pending && b.state !== "cancelled") {
+    const readOnlyOccurrence = b.occurrenceKey && (!seriesAvailable || b.state === "done");
+    if (!b.busy && !b.pending && b.state !== "cancelled" && !readOnlyOccurrence) {
       el.draggable = true;
       el.addEventListener("dragstart", (e) => { e.dataTransfer.setData(BLOCK_MIME, b.id); e.dataTransfer.effectAllowed = "move"; });
       el.addEventListener("click", (e) => openBlockMenu(e, b));
@@ -333,51 +349,155 @@ function openBlockMenu(e, b) {
   pop.className = "popover";
   pop.dataset.blockId = b.id;
   pop.dataset.version = blockVersion(b);
-  pop.style.left = `${e.clientX}px`;
-  pop.style.top = `${e.clientY}px`;
-  const act = (label, fn, prefix) => {
+  const button = (label, run) => {
     const btn = document.createElement("button");
     btn.textContent = label;
-    btn.onclick = async () => {
-      pop.remove();
-      const args = { blockId: b.id, expectedRevision: b.revision, expected: snapshotOf(b), operationKey: newKey(prefix) };
-      await runCommand(`${label}「${b.title}」`, () => fn(port, actor(), args));
-    };
+    btn.onclick = () => { pop.remove(); return run?.(); };
     pop.append(btn);
   };
+  const act = (label, fn, prefix) => button(label, () => {
+    const args = { blockId: b.id, expectedRevision: b.revision, expected: snapshotOf(b), operationKey: newKey(prefix) };
+    return runCommand(`${label}「${b.title}」`, () => fn(port, actor(), args));
+  });
+  if (b.occurrenceKey) {
+    const heading = document.createElement("strong");
+    heading.textContent = "重复系列";
+    pop.append(heading);
+    button("修改时间…", () => openOccurrence(b, true));
+    button("取消…", () => openOccurrence(b, false));
+  }
   act("完成", completeBlock, "done");
-  act("取消安排", cancelBlock, "cancel");
-  const close = document.createElement("button");
-  close.textContent = "关闭";
-  close.onclick = () => pop.remove();
-  pop.append(close);
+  if (!b.occurrenceKey) act("取消安排", cancelBlock, "cancel");
+  button("关闭");
   document.body.append(pop);
+  pop.style.left = `${Math.max(8, Math.min(e.clientX, window.innerWidth - pop.offsetWidth - 8))}px`;
+  pop.style.top = `${Math.max(8, Math.min(e.clientY, window.innerHeight - pop.offsetHeight - 8))}px`;
 }
+
+function occurrenceChanges(block) {
+  const changes = {};
+  const title = $("#occurrenceTitle").value.trim();
+  const startTime = $("#occurrenceStart").value;
+  const durationMinutes = $("#occurrenceDuration").valueAsNumber;
+  if (title !== block.title) changes.title = title;
+  if (startTime !== fmtTime(block.startMs, block.timezone)) changes.startTime = startTime;
+  if (durationMinutes !== (block.endMs - block.startMs) / 60_000) changes.durationMinutes = durationMinutes;
+  return changes;
+}
+
+function openOccurrence(block, editing) {
+  const label = editing ? "修改重复安排" : "取消重复安排";
+  const submit = $("#occurrenceSubmit");
+  const viewerId = actor().userId;
+  const operationKey = newKey(editing ? "edit" : "cancel");
+  $("#occurrenceHeading").textContent = `${label}「${block.title}」`;
+  $("#occurrenceScope").value = "this";
+  $("#originalDate").textContent = `“此次及之后”按原定日期 ${block.occurrenceKey.slice(-10)} 起算。`;
+  $("#occurrenceFields").hidden = !editing;
+  $("#occurrenceTitle").value = block.title;
+  $("#occurrenceStart").value = fmtTime(block.startMs, block.timezone);
+  $("#occurrenceDuration").value = String((block.endMs - block.startMs) / 60_000);
+  for (const id of ["#occurrenceTitle", "#occurrenceStart", "#occurrenceDuration"]) $(id).disabled = !editing;
+  $("#occurrenceError").textContent = "";
+  submit.textContent = editing ? "保存" : "确认取消";
+  $("#occurrenceForm").onsubmit = async (event) => {
+    if (submit.disabled) { event.preventDefault(); return; }
+    if (event.submitter?.value !== "ok") return;
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const input = {
+        blockId: block.id, expectedRevision: block.revision, expected: block,
+        operationKey, today, scope: $("#occurrenceScope").value,
+      };
+      if (editing) {
+        input.changes = occurrenceChanges(block);
+        if (!Object.keys(input.changes).length) {
+          $("#occurrenceError").textContent = "请先修改时间、时长或标题。";
+          return;
+        }
+      }
+      $("#occurrenceError").textContent = "";
+      submit.textContent = "正在保存…";
+      const r = await runCardAction(`${label}「${block.title}」`, editing ? editOccurrence : cancelOccurrence, input, viewerId);
+      if (r.status === "rejected" || r.status === "conflict") {
+        $("#occurrenceError").textContent = r.reason || "安排已变化，请重新打开。";
+      } else $("#occurrenceDialog").close();
+    } finally {
+      submit.disabled = false;
+      submit.textContent = editing ? "保存" : "确认取消";
+    }
+  };
+  $("#occurrenceDialog").showModal();
+}
+
+function updateRepeatFields() {
+  const repeating = Boolean($("#repeatFrequency").value);
+  const dated = repeating && $("#endMode").value === "date";
+  $("#repeatEnd").hidden = !repeating;
+  $("#untilLabel").hidden = !dated;
+  $("#until").disabled = !dated;
+  $("#until").required = dated;
+  $("#until").min = $("#scheduleForm").date.value;
+}
+$("#repeatFrequency").onchange = $("#endMode").onchange = $("#scheduleForm").date.onchange = updateRepeatFields;
 
 let formState = null;
 function openForm(goal) {
   // The operation key is minted when the form opens, so a double submit reuses it.
-  formState = { goal, operationKey: newKey("form") };
+  formState = { goal, operationKey: newKey("form"), viewerId: actor().userId };
   const f = $("#scheduleForm");
   $("#formTitle").textContent = `安排：${goal.title}`;
   f.date.value = today;
   f.start.value = "09:00";
   f.end.value = "10:00";
+  $("#repeatFrequency").value = "";
+  $("#repeatFrequency").disabled = !seriesAvailable || !canCreateGoals();
+  $("#repeatUpgrade").hidden = seriesAvailable;
+  $("#endMode").value = "rolling";
+  $("#until").value = "";
+  updateRepeatFields();
   $("#formError").textContent = "";
   $("#form").showModal();
 }
 $("#scheduleForm").addEventListener("submit", async (e) => {
+  const submit = $("#formSubmit");
+  if (submit.disabled) { e.preventDefault(); return; }
   if (e.submitter?.value !== "ok" || !formState) return;
   e.preventDefault();
   const f = e.target;
-  const range = { startMs: wallToInstant(`${f.date.value}T${f.start.value}`, TZ), endMs: wallToInstant(`${f.date.value}T${f.end.value}`, TZ) };
-  const r = await runSchedule(formState.goal, range, formState.operationKey, "workbench_form");
-  if (r.status === "rejected") { $("#formError").textContent = `未保存：${r.reason}`; return; }
-  $("#form").close();
-  viewMonday = weekDays(f.date.value)[0];
-  formState = null;
-  render();
+  const { goal, operationKey, viewerId } = formState;
+  const date = f.date.value;
+  const startLocal = `${date}T${f.start.value}`;
+  const range = { startMs: wallToInstant(startLocal, TZ), endMs: wallToInstant(`${date}T${f.end.value}`, TZ) };
+  const frequency = $("#repeatFrequency").value;
+  submit.disabled = true;
+  try {
+    if (frequency && !seriesAvailable) {
+      $("#formError").textContent = "请先升级数据表。";
+      return;
+    }
+    $("#formError").textContent = "";
+    submit.textContent = "正在保存…";
+    const r = frequency
+      ? await runCardAction(`重复安排「${goal.title}」`, createSeries, {
+        goalId: goal.id, startLocal, durationMinutes: (range.endMs - range.startMs) / 60_000,
+        frequency, endMode: $("#endMode").value, until: $("#until").value, timezone: TZ, today, operationKey,
+      }, viewerId)
+      : await runSchedule(goal, range, operationKey, "workbench_form");
+    if (r.status === "rejected") { $("#formError").textContent = `未保存：${r.reason}`; return; }
+    $("#form").close();
+    viewMonday = weekDays(date)[0];
+    formState = null;
+    render();
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "保存";
+  }
 });
+for (const [dialog, submit] of [["#form", "#formSubmit"], ["#occurrenceDialog", "#occurrenceSubmit"]]) {
+  $(dialog).addEventListener("cancel", (e) => { if ($(submit).disabled) e.preventDefault(); });
+}
 
 async function renderWorkbench(version) {
   const [goals, blocks, projects] = await Promise.all([
@@ -398,6 +518,7 @@ const projectActions = {
 };
 
 const cardErrors = {
+  invalid_series: "请检查标题、日期和时长，结束时间要晚于开始时间", block_done: "安排已完成", block_cancelled: "安排已取消",
   invalid_priority: "请填写 0 到 100 的整数", goal_not_found_or_archived: "目标不存在或已归档",
   forbidden: "没有操作权限", project_not_found: "项目不存在", empty_title: "请填写项目名称",
   title_too_long: "项目名称最多 200 字", invalid_score: "分值应在 0 到 100 之间",
@@ -420,6 +541,9 @@ function runCardAction(label, command, input, viewerId) {
     if (actor().userId !== viewerId) return { status: "rejected", operationKey, reason: "身份已切换" };
     try {
       const r = await command(port, actor(), input);
+      if (r.conflicts?.length) return { ...r, reason: `${r.conflicts.length} 个例外与重复规则冲突，请先核对` };
+      if (r.failed) return { ...r, reason: "部分安排未生成，请刷新补齐" };
+      if (r.created) return { ...r, reason: `生成 ${r.created} 个安排` };
       if (r.status === "unknown") return { ...r, reason: "请先对账" };
       if (r.status === "rejected") return { ...r, reason: cardErrors[r.reason] || "请检查输入后重试" };
       return r;
@@ -522,6 +646,7 @@ async function connectBase() {
   if (decision.upgrade) {
     showUpgrade(bitable.base, decision.extraSteps);
     projectFeatures = projectFeaturesForPlan(decision.extraSteps);
+    seriesAvailable = !decision.extraSteps.some((s) => s.table === "重复系列" || s.table === "时间安排");
   }
   const p = createBaseSdkPort(bitable.base, { callTimeoutMs: 8000, onStep: ({ what, ok }) => { if (ok) $("#dataTag").textContent = `连接中：${what} ✓`; } });
   const s = await p.loadSchema();
@@ -652,6 +777,7 @@ async function init() {
     for (const [k, a] of Object.entries(ACTORS)) sel.append(new Option(a.label, k));
     sel.onchange = () => {
       actorKey = sel.value;
+      document.querySelector(".popover")?.remove();
       $("#projectList").replaceChildren();
       $("#newProject").reset();
       $("#log").replaceChildren();
@@ -686,5 +812,6 @@ async function init() {
   setupViews();
   await render();
   await shiftOnOpen();
+  await generateOnOpen();
 }
 init();

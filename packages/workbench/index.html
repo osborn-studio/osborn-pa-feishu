@@ -92,9 +92,43 @@
     <h3 id="formTitle">安排目标</h3>
     <label>日期 <input type="date" name="date" required></label>
     <label>开始 <input type="time" name="start" step="1800" required></label>
-    <label>结束 <input type="time" name="end" step="1800" required></label>
-    <p class="formError" id="formError"></p>
+    <label>结束时间 <input type="time" name="end" step="1800" required></label>
+    <label>重复
+      <select id="repeatFrequency" name="frequency">
+        <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option>
+      </select>
+    </label>
+    <p class="hint" id="repeatUpgrade" hidden>请先升级数据表，再安排重复系列。</p>
+    <div id="repeatEnd" hidden>
+      <label>结束
+        <select id="endMode" name="endMode">
+          <option value="rolling">一直重复</option><option value="date">到某日期</option>
+        </select>
+      </label>
+      <label id="untilLabel" hidden>截止日期 <input type="date" name="until" id="until"></label>
+      <p class="hint">每次打开工作台时，补齐从今天起 8 周内的安排。</p>
+    </div>
+    <p class="formError" id="formError" role="alert"></p>
     <menu><button value="cancel" formnovalidate>取消</button><button value="ok" id="formSubmit">保存</button></menu>
+  </form>
+</dialog>
+<dialog id="occurrenceDialog" aria-labelledby="occurrenceHeading">
+  <form method="dialog" id="occurrenceForm">
+    <h3 id="occurrenceHeading"></h3>
+    <label>范围
+      <select id="occurrenceScope" name="scope">
+        <option value="this">仅此一次</option><option value="following">此次及之后</option><option value="all">全部</option>
+      </select>
+    </label>
+    <p class="hint" id="originalDate"></p>
+    <p class="hint">“全部”从今天起生效，过去和已完成的不会改动。</p>
+    <div id="occurrenceFields">
+      <label>标题 <input id="occurrenceTitle" maxlength="200" required></label>
+      <label>开始时间 <input type="time" id="occurrenceStart" required></label>
+      <label>时长（分钟） <input type="number" id="occurrenceDuration" min="1" max="44640" required></label>
+    </div>
+    <p class="formError" id="occurrenceError" role="alert"></p>
+    <menu><button value="cancel" formnovalidate>返回</button><button value="ok" id="occurrenceSubmit"></button></menu>
   </form>
 </dialog>
 <script type="module" src="./src/app.js"></script>

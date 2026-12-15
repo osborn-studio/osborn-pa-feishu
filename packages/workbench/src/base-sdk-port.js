@@ -19,8 +19,9 @@
 import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "../../rules/src/commands.js";
 import { DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
+import { findSeries, seriesRecord, uniqueSeries } from "../../rules/src/series-record.js";
 
-export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排", stakeholders: "相关人" };
+export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排", stakeholders: "相关人", series: "重复系列" };
 export const CAPABILITIES = Object.freeze({ atomicCreate: false, conditionalUpdate: false });
 
 // ---- cell codec (pure) ----
@@ -112,7 +113,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     const out = {};
     for (const [key, name] of Object.entries(TABLES)) {
       const meta = list.find((t) => t.name === name);
-      if (!meta && key === "stakeholders") continue; // F0
+      if (!meta && (key === "stakeholders" || key === "series")) continue; // F0
       if (!meta) throw new Error(`Base 中缺少数据表：${name}（现有：${list.map((t) => t.name).join("、")}）`);
       const table = await step(`打开表 ${name} getTableById`, () => base.getTableById(meta.id));
       const metas = await step(`读取字段 ${name} getFieldMetaList`, () => table.getFieldMetaList());
@@ -242,6 +243,46 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     if (!(await loadSchema()).stakeholders) return [];
     return uniqueByBusinessId((await scan("stakeholders")).map(toStakeholder));
   }
+  const toSeries = ({ recordId, cells: c }) => seriesRecord({
+    id: recordId, seriesId: readText(c.series_id), generation: readNumber(c.generation),
+    title: readText(c.title), goalId: readLinkIds(c.goal)[0], ownerId: readUsers(c.owner)[0]?.id,
+    frequency: readSelect(c.frequency), timezone: readText(c.timezone) || tz, startLocal: readText(c.start_local),
+    allDay: c.all_day === true, durationMinutes: readNumber(c.duration_minutes), allDaySpanDays: readNumber(c.all_day_span_days),
+    endMode: readSelect(c.end_mode), until: readDate(c.until, tz), retiredFrom: readDate(c.retired_from, tz),
+    supersedes: readText(c.supersedes), generatedUntil: readDate(c.generated_until, tz), revision: readNumber(c.revision),
+    operationKey: readText(c.operation_key), lastOperationKey: readText(c.last_operation_key),
+  });
+  async function listSeries() {
+    if (!(await loadSchema()).series) return [];
+    return uniqueSeries((await scan("series")).map(toSeries));
+  }
+  function seriesValues(p) {
+    const values = {};
+    if ("title" in p) values.title = writeText(p.title);
+    if ("goalId" in p) values.goal = p.goalId ? writeLink(schema.goals.id, [p.goalId]) : null;
+    if ("ownerId" in p) values.owner = [{ id: p.ownerId }];
+    if ("frequency" in p) values.frequency = selectValue("series", "frequency", p.frequency);
+    if ("timezone" in p) values.timezone = writeText(p.timezone);
+    if ("startLocal" in p) values.start_local = writeText(p.startLocal);
+    if ("allDay" in p) values.all_day = Boolean(p.allDay);
+    if ("durationMinutes" in p) values.duration_minutes = p.durationMinutes;
+    if ("allDaySpanDays" in p) values.all_day_span_days = p.allDaySpanDays;
+    if ("endMode" in p) values.end_mode = selectValue("series", "end_mode", p.endMode);
+    if ("until" in p) values.until = writeDate(p.until);
+    if ("retiredFrom" in p) values.retired_from = writeDate(p.retiredFrom);
+    if ("supersedes" in p) values.supersedes = writeText(p.supersedes);
+    if ("generatedUntil" in p) values.generated_until = writeDate(p.generatedUntil);
+    return values;
+  }
+  function recurrenceValues(p) {
+    const values = {};
+    if ("seriesId" in p) values.series = p.seriesId ? writeLink(schema.series.id, [p.seriesId]) : null;
+    if ("occurrenceKey" in p) values.occurrence_key = writeText(p.occurrenceKey);
+    if ("recurrenceException" in p) {
+      values.recurrence_exception = p.recurrenceException ? selectValue("timeBlocks", "recurrence_exception", p.recurrenceException) : null;
+    }
+    return values;
+  }
   const toBlock = ({ recordId, cells: c }) => ({
     id: recordId,
     businessId: readText(c.business_id),
@@ -254,6 +295,9 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     allDay: c.all_day === true,
     timezone: readText(c.timezone) || tz,
     state: readSelect(c.state) || "planned",
+    seriesId: readLinkIds(c.series)[0] ?? null,
+    occurrenceKey: readText(c.occurrence_key),
+    recurrenceException: readSelect(c.recurrence_exception),
     source: readSelect(c.source),
     operationKey: readText(c.operation_key),
     lastOperationKey: readText(c.last_operation_key),
@@ -286,17 +330,20 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     try { return await fn(); } catch (err) { throw new OutcomeUnknownError(`sdk write failed: ${err?.message || err}`); }
   }
 
-  async function createOnce(table, kind, list, businessId, values) {
+  async function insertOnce(table, kind, byKey, values) {
     maybeFailBeforeCommit();
-    const byKey = async () => (await list()).find((r) => r.businessId === businessId);
     const existing = await byKey();
     if (existing) return maybeLoseResponse({ created: false, [kind]: existing });
-    const cells = { ...values(), business_id: writeText(businessId) };
-    const data = encode(table, Object.fromEntries(Object.entries(cells).filter(([, v]) => v != null)));
+    const data = encode(table, Object.fromEntries(Object.entries(values()).filter(([, v]) => v != null)));
     const id = await sdkWrite(() => schema[table].table.addRecord(data));
     const record = await sdkWrite(byKey);
     if (!record) throw new OutcomeUnknownError(`created ${kind} not found on read-back`);
     return maybeLoseResponse({ created: record.id === id, [kind]: record });
+  }
+
+  function createOnce(table, kind, list, businessId, values) {
+    const byKey = async () => (await list()).find((r) => r.businessId === businessId);
+    return insertOnce(table, kind, byKey, () => ({ ...values(), business_id: writeText(businessId) }));
   }
 
   // Check the last key before the revision so a lost response can be retried.
@@ -372,9 +419,19 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     updateGoalIfRevision: revisionWriter("goals", "goal", toGoal, goalValues, goalSnapshotChanged),
     async listGoals() { return (await scan("goals")).map(toGoal); },
     async getTimeBlock(id) { return (await scan("timeBlocks")).map(toBlock).find((b) => b.id === id); },
-    async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity } = {}) {
+    async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity, allStored = false } = {}) {
+      if (allStored) return (await scan("timeBlocks")).map(toBlock);
       return (await blocks()).filter((b) => b.endMs > fromMs && b.startMs < toMs);
     },
+    listSeries,
+    async createSeriesOnce(operationKey, row) {
+      const byKey = async () => findSeries(await listSeries(), operationKey, row);
+      return insertOnce("series", "series", byKey, () => ({
+        ...seriesValues(row), series_id: writeText(row.seriesId), generation: row.generation ?? 1,
+        operation_key: writeText(operationKey), revision: 1,
+      }));
+    },
+    updateSeriesIfRevision: revisionWriter("series", "series", toSeries, seriesValues),
 
     /** Raw rows for one operation key, duplicates included (diagnostics only). */
     rowsForOperation: blocksByOperation,
@@ -387,6 +444,8 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       if (block) return { block };
       const goal = (await scan("goals")).find((r) => readText(r.cells.last_operation_key) === operationKey);
       if (goal) return { goal: toGoal(goal) };
+      const series = (await listSeries()).find((s) => s.operationKey === operationKey || s.lastOperationKey === operationKey);
+      if (series) return { series };
       const projects = await scan("projects");
       const update = projects.find((r) => readText(r.cells.last_operation_key) === operationKey);
       if (update) return { project: toProject(update) };
@@ -403,6 +462,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       if (existing) return maybeLoseResponse({ created: false, block: existing });
       const owner = row.owner || { id: row.ownerId };
       const values = {
+        ...recurrenceValues(row),
         title: writeText(row.title),
         business_id: writeText(`tb:${operationKey}`),
         owner: [owner],
@@ -493,7 +553,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       if (!current) throw new Error(`time block not found: ${id}`);
       if (current.lastOperationKey === operationKey) return maybeLoseResponse({ duplicate: true, block: current });
       if (current.revision !== expectedRevision || snapshotMismatch(current, expected).length) return { conflict: true, block: current };
-      const values = { revision: current.revision + 1, last_operation_key: writeText(operationKey) };
+      const values = { ...recurrenceValues(patch), revision: current.revision + 1, last_operation_key: writeText(operationKey) };
       if ("startMs" in patch) values.start_at = patch.startMs;
       if ("endMs" in patch) values.end_at = patch.endMs;
       if ("state" in patch) values.state = selectValue("timeBlocks", "state", patch.state);

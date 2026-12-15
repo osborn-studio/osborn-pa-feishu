@@ -28,6 +28,7 @@ function element(tag) {
     focus() { document.activeElement = this; },
     click() { if (!this.disabled) this.onclick(); },
     showModal() { this.open = true; },
+    close() { this.open = false; },
     prepend(node) { children.unshift(node); },
     replaceChildren(...nodes) { this.textContent = ""; this.append(...nodes); },
     setAttribute(key, value) { this[key] = value; },
@@ -59,7 +60,7 @@ async function openPage(base, name) {
   form.elements = { title: element("input"), dueDate: element("input") };
   form.reset = () => { form.elements.title.value = form.elements.dueDate.value = ""; };
   const doc = {
-    body: element("body"), createElement: element, querySelector: (selector) => nodes[selector],
+    body: element("body"), createElement: element, querySelector: (selector) => nodes[selector] || doc.body.querySelector(selector),
     querySelectorAll: (selector) => selector === ".views button" ? buttons : selector === ".tabs [role=tab]" ? tabs : [],
   };
   let reloads = 0;
@@ -357,4 +358,140 @@ test("before the goal key upgrade, matrix cards still open the schedule form and
   button(card(), "安排…").onclick();
   assert.equal(nodes["#form"].open, true);
   assert.match(nodes["#formTitle"].textContent, /写周报/);
+  assert.equal(nodes["#repeatFrequency"].disabled, true);
+  assert.equal(nodes["#repeatUpgrade"].hidden, false);
+});
+
+const submitDialog = async (form) => {
+  await form.onsubmit({ preventDefault() {}, target: form, submitter: { value: "ok" } });
+  await settled();
+};
+
+test("schedule form, calendar marker and occurrence popover edit and cancel in a Base", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-02T01:00:00Z"));
+  const { port, nodes, card } = await priorityPage("series");
+  button(card(), "安排…").onclick();
+  assert.equal(nodes["#repeatFrequency"].value, "");
+  assert.equal(nodes["#repeatEnd"].hidden, true);
+  nodes["#repeatFrequency"].value = "daily";
+  nodes["#repeatFrequency"].onchange();
+  assert.equal(nodes["#repeatEnd"].hidden, false);
+  nodes["#endMode"].value = "date";
+  nodes["#endMode"].onchange();
+  assert.equal(nodes["#until"].required, true);
+  nodes["#until"].value = "2026-11-04";
+  await Promise.all([submitDialog(nodes["#scheduleForm"]), submitDialog(nodes["#scheduleForm"])]);
+  assert.equal(nodes["#form"].open, false);
+  assert.equal((await port.listSeries()).length, 1);
+  assert.equal((await port.listTimeBlocks()).length, 3);
+  assert.match(nodes["#log"].textContent, /重复.*已保存/);
+  assert.equal(nodes["#log"].children.length, 1);
+  const grid = nodes["#grid"];
+  assert.match(grid.textContent, /↻.*写周报/);
+  const openMenu = (index) => {
+    const blocks = grid.querySelectorAll("div").filter((el) => el.dataset.blockId);
+    blocks[index].onclick({ clientX: 366, clientY: 580 });
+    return document.body.querySelector(".popover");
+  };
+  const menu = openMenu(0);
+  assert.match(menu.textContent, /重复系列/);
+  button(menu, "修改时间…").onclick();
+  assert.equal(nodes["#occurrenceDialog"].open, true);
+  assert.equal(nodes["#occurrenceScope"].value, "this");
+  assert.equal(nodes["#occurrenceStart"].value, "09:00");
+  assert.equal(nodes["#occurrenceDuration"].value, "60");
+  assert.match(html, /过去和已完成的不会改动/);
+  nodes["#occurrenceTitle"].value = "<b>临时安排</b>";
+  nodes["#occurrenceStart"].value = "10:30";
+  nodes["#occurrenceDuration"].value = "45";
+  await submitDialog(nodes["#occurrenceForm"]);
+  assert.equal(nodes["#occurrenceDialog"].open, false);
+  assert.match(grid.textContent, /<b>临时安排<\/b>10:30–11:15/);
+  assert.equal((await port.listTimeBlocks())[0].recurrenceException, "moved");
+
+  // Renaming the series from a moved block must not also move the other dates.
+  button(openMenu(0), "修改时间…").onclick();
+  nodes["#occurrenceScope"].value = "all";
+  nodes["#occurrenceTitle"].value = "每次复盘";
+  await submitDialog(nodes["#occurrenceForm"]);
+  const active = (await port.listTimeBlocks()).filter((b) => b.state === "planned");
+  assert.equal(active.length, 3);
+  assert.equal(active[0].recurrenceException, "moved");
+  assert.equal(active[1].title, "每次复盘");
+  assert.equal(active[1].endMs, Date.parse("2026-11-03T10:00:00+08:00"));
+  button(openMenu(1), "取消…").onclick();
+  assert.equal(nodes["#occurrenceFields"].hidden, true);
+  nodes["#occurrenceScope"].value = "following";
+  await submitDialog(nodes["#occurrenceForm"]);
+  const next = (await port.listSeries())[1];
+  assert.equal(next.retiredFrom, "2026-11-03");
+  assert.deepEqual((await port.listTimeBlocks()).filter((b) => b.seriesId === next.id).map((b) => b.state), ["planned", "cancelled", "cancelled"]);
+  assert.match(nodes["#log"].textContent, /取消.*已保存/);
+});
+
+test("page load fills a window once after shifting and stays quiet on reopen and for read-only actors", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-02T01:00:00Z"));
+  for (const role of ["member", "guest", "unregistered"]) {
+    const { base } = emptyBase();
+    await applyBaseSetup(base, MANIFEST);
+    const port = createBaseSdkPort(base);
+    if (role !== "unregistered") await port.addMemberOnce("viewer", role);
+    const { goal } = await port.createGoalOnce("goal", { title: "整理", ownerId: "viewer", lastShiftDate: "2026-11-01", bucket: "tomorrow" });
+    await port.createSeriesOnce("series", {
+      seriesId: "week", generation: 1, title: "整理", goalId: goal.id, ownerId: "viewer", frequency: "weekly",
+      timezone: "Asia/Shanghai", startLocal: "2026-11-02T09:00", durationMinutes: 30, endMode: "rolling",
+    });
+    const { series } = await port.loadSchema();
+    const reads = t.mock.method(series.table, "getRecords");
+    const { nodes } = await openPage(base, "on-open-" + role);
+    if (role !== "member") {
+      assert.equal(reads.mock.callCount(), 0);
+      assert.equal((await port.listTimeBlocks()).length, 0);
+      assert.equal(nodes["#log"].childElementCount, 0);
+      continue;
+    }
+    assert.equal((await port.listTimeBlocks()).length, 8);
+    assert.match(nodes["#grid"].textContent, /↻.*整理/);
+    assert.equal(nodes["#log"].childElementCount, 2);
+    assert.match(nodes["#log"].textContent, /重复.*8.*周期迁移/);
+    const count = reads.mock.callCount();
+    nodes["#next"].onclick();
+    await settled();
+    assert.equal(reads.mock.callCount(), count);
+    const again = await openPage(base, "reopen-series");
+    assert.equal(again.nodes["#log"].childElementCount, 0);
+  }
+});
+
+test("local recurring schedules survive reload, keep busy blocks private and leave one-off menus unchanged", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-02T01:00:00Z"));
+  let saved;
+  let writes = 0;
+  globalThis.localStorage = {
+    getItem: () => JSON.stringify(saved),
+    setItem(key, value) { saved = JSON.parse(value); writes++; },
+  };
+  const { nodes } = await openPage(null, "local-series");
+  button(nodes["#goalList"], "安排…").onclick();
+  nodes["#repeatFrequency"].value = "weekly";
+  nodes["#repeatFrequency"].onchange();
+  await submitDialog(nodes["#scheduleForm"]);
+  assert.equal(saved.series.length, 1);
+  assert.equal(saved.timeBlocks.filter((b) => b.occurrenceKey).length, 8);
+  writes = 0;
+  const page = await openPage(null, "local-series-again");
+  assert.equal(writes, 0);
+  const grid = page.nodes["#grid"];
+  assert.match(grid.textContent, /↻/);
+  const plain = grid.querySelectorAll("div").find((el) => el.dataset.blockId === "tb_1");
+  plain.onclick({ clientX: 40, clientY: 50 });
+  const menu = document.body.querySelector(".popover");
+  assert.equal(menu.textContent, "完成取消安排关闭");
+  button(menu, "关闭").onclick();
+  const viewer = page.nodes["#actor"];
+  viewer.value = "bob";
+  viewer.onchange();
+  await settled();
+  assert.doesNotMatch(grid.textContent, /↻/);
+  assert.match(grid.textContent, /忙碌/);
 });

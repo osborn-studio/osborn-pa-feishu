@@ -88,10 +88,17 @@ button:disabled { cursor: default; opacity: .6; }
 .log ol { margin: 0; padding-left: 18px; font-size: 12px; max-height: 160px; overflow: auto; }
 .st-committed { color: var(--ok); } .st-duplicate { color: var(--accent); } .st-conflict, .st-unknown { color: var(--warn); } .st-rejected { color: var(--bad); }
 .log button { font-size: 11px; padding: 0 6px; margin-left: 6px; }
-dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
-dialog label { display: block; margin: 6px 0; }
+dialog { width: min(352px, calc(100vw - 24px)); border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); overflow-wrap: anywhere; }
+dialog h3 { margin: 0 0 12px; font-size: 16px; }
+dialog label:not([hidden]) { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); align-items: center; margin: 8px 0; }
+dialog input, dialog select { min-width: 0; width: 100%; min-height: 38px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
+dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 8px 0 0; padding: 0; }
+dialog button[value="ok"] { background: var(--accent-soft); border-color: var(--accent); color: var(--block-ink); font-weight: 600; }
 .formError { color: var(--bad); min-height: 1em; font-size: 12px; }
-.popover { position: fixed; z-index: 10; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: flex; gap: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+.popover { position: fixed; z-index: 10; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: flex; gap: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.15); max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; }
+.popover:has(strong) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.popover strong { grid-column: 1 / -1; padding: 2px 4px; font-size: 13px; }
+dialog button, .popover button { min-height: 38px; }
 .newgoal { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
 .newgoal input[name=title] { flex: 1 1 140px; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
 .newgoal select { padding: 3px 4px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
@@ -163,6 +170,9 @@ dialog label { display: block; margin: 6px 0; }
   .log ol { max-height: 3.4em; }
 }
 @media (max-width: 560px) {
+  dialog input, dialog select { font-size: 16px; }
+  dialog button, .popover button, .goal button { min-height: 40px; }
+  .popover { flex-wrap: wrap; }
   .projectCard { padding: 12px 12px 4px; }
   .projectMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 8px; }
   .projectMetrics dd { font-size: 13px; }
