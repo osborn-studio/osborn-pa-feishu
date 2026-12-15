@@ -198,12 +198,13 @@ dialog button, .popover button { min-height: 38px; }
    both on screen at once so a goal can still be dragged up into the calendar. */
 @media (max-width: 860px) {
   body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  /* A long list of setup conflicts can exceed the viewport even with no view open. */
+  body:has(> .notice:not([hidden])) { overflow-y: auto; }
   .bar { padding: 6px 8px; gap: 6px; }
   .bar .tag { display: none; }
-  .notice { margin: 8px 8px 0; padding: 8px 12px; overflow: auto; }
-  .notice:not(#setup) { max-height: 24vh; }
-  .projectCenter { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px; }
-  .layout { flex: 1 1 auto; min-height: 0; grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; padding: 8px; }
+  .notice { flex: 0 0 auto; margin: 8px 8px 0; padding: 8px 12px; }
+  .projectCenter, .layout { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px; }
+  .layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; }
   .layout.goalsCollapsed { grid-template-rows: minmax(0, 1fr) auto; }
   .calendar { overflow: auto; }
   .grid { overflow: visible; grid-template-columns: 36px repeat(7, minmax(0, 1fr)); }
