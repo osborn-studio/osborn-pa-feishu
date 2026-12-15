@@ -14,6 +14,17 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; }
 button, select, input, textarea { font: inherit; color: inherit; }
 button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Wrap the row or its text, keeping action labels intact. */
+.todayView button, .reviewQueue button, .projectCard button, .quadrantCell button, .goal button,
+.notice button, .popover button, .views button, .tabs button, .faults button {
+  flex-shrink: 0; white-space: nowrap;
+}
+.todayFocus li, .todaySchedule li, .reviewQueue li, .projectReview, .goal, .popover { flex-wrap: wrap; }
+.todayFocus li > div, .todaySchedule li > div, .reviewQueue li > div, .projectReview > span:first-child, .goal > div {
+  flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere;
+}
+
 .bar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { display: flex; gap: 10px; align-items: baseline; min-width: 0; max-width: 100%; }
 .views, .weekControls { display: flex; align-items: center; gap: 6px; }
@@ -26,8 +37,10 @@ button:disabled { cursor: default; opacity: .6; }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .range { min-width: 120px; text-align: center; font-variant-numeric: tabular-nums; }
 .faults { position: relative; }
+.faults[open] { flex-shrink: 0; max-width: 100%; overflow-x: auto; }
 .faults[open] > :not(summary) { display: block; margin-top: 4px; }
 .faults[open] > [hidden] { display: none; }
+.faults button { min-width: max-content; }
 .faults summary { cursor: pointer; color: var(--muted); }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; padding: 12px 16px; }
 .calendar, .goals, .log { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
@@ -60,7 +73,7 @@ button:disabled { cursor: default; opacity: .6; }
 .goal { display: flex; justify-content: space-between; gap: 6px; align-items: center; padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow-wrap: anywhere; }
 .goal .meta { font-size: 11px; color: var(--muted); }
 .goal .tier { font-weight: 600; font-size: 11px; padding: 0 4px; border-radius: 4px; background: var(--accent-soft); }
-.goal button { flex: none; font-size: 12px; padding: 2px 6px; }
+.goal button { font-size: 12px; padding: 2px 6px; }
 
 /* Leave space for two cards side by side without changing the board width. */
 @media (min-width: 861px) {
@@ -168,9 +181,7 @@ dialog button, .popover button { min-height: 38px; }
 .todayHeader, .todayFocus li, .todaySchedule li { display: flex; align-items: center; gap: 8px; }
 .todayHeader { flex-wrap: wrap; justify-content: space-between; padding: 4px 0; }
 .todayMeta { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.todayView li > div { flex: 1; min-width: 0; }
 .todayView li .todayMeta { margin-top: 4px; }
-.todayView button { flex: none; }
 .todayFocus > button, .todayFocus select { margin-bottom: 8px; }
 .todayFocus select { width: 100%; min-height: 40px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 .todayFocus .focusGoal { padding: 12px; margin-bottom: 6px; background: var(--accent-soft); color: var(--block-ink); border-radius: 6px; }
@@ -181,7 +192,7 @@ dialog button, .popover button { min-height: 38px; }
 .todaySchedule s { color: var(--muted); }
 .reviewQueue li, .projectReview { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .projectReview { padding: 8px 0; margin-bottom: 8px; border-top: 1px solid var(--line); font-size: 13px; }
-.recordReview { flex: none; color: var(--block-ink); border-color: var(--accent); font-weight: 600; }
+.recordReview { color: var(--block-ink); border-color: var(--accent); font-weight: 600; }
 .reviewDue .recordReview { background: var(--accent-soft); }
 .reviewDate, .reviewMeta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); }
 .reviewDate { margin-top: 4px; }
@@ -218,7 +229,6 @@ dialog button, .popover button { min-height: 38px; }
 @media (max-width: 560px) {
   dialog input, dialog select, dialog textarea { font-size: 16px; }
   dialog button, .popover button, .goal button { min-height: 40px; }
-  .popover { flex-wrap: wrap; }
   .projectCard, .viewSections section { padding: 12px 12px 4px; }
   .projectMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 8px; }
   .projectMetrics dd { font-size: 13px; }
@@ -230,9 +240,6 @@ dialog button, .popover button { min-height: 38px; }
 }
 @media (max-width: 400px) {
   .projectDetails .projectForm { grid-template-columns: minmax(0, 1fr); }
-  .todayFocus .focusGoal { flex-wrap: wrap; }
-  .todayFocus .focusGoal > div { flex-basis: 100%; }
-  .todayFocus .focusGoal button { flex: 1; }
 }
 
 /* Short or overlapping events need separate touch targets on phones. */
@@ -241,12 +248,11 @@ dialog button, .popover button { min-height: 38px; }
   .newgoal label, .faults[open] > label { display: flex; align-items: center; }
   .brand, .views { width: 100%; }
   .views { overflow-x: auto; flex-wrap: nowrap; padding: 3px; }
-  .views button { flex: none; white-space: nowrap; }
   .controls, .controls label, #actor { max-width: 100%; min-width: 0; }
   .controls > label { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
   .weekControls button { min-width: 36px; }
   .tabs { gap: 4px; }
-  .tabs button { padding-inline: 6px; white-space: nowrap; }
+  .tabs button { padding-inline: 6px; }
   .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
   #calendarMode { display: inline-block; padding-inline: 6px; }
   .weekControls { flex-wrap: wrap; }
@@ -263,9 +269,8 @@ dialog button, .popover button { min-height: 38px; }
   }
   .agenda button.block { cursor: pointer; }
   .agenda .block small { flex: none; font-size: 12px; }
-  .todaySchedule li, .todayFocus li { flex-wrap: wrap; }
-  .todayView li > div { flex-basis: 100%; }
-  .todayView li button { flex: 1; }
+  .todayFocus li > div, .todaySchedule li > div { flex-basis: 100%; }
+  .todayFocus li button, .todaySchedule li button { flex: 1 0 0%; }
   .popover { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .log ol { max-height: 5em; }
 }
