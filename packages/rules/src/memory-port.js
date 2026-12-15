@@ -11,7 +11,7 @@
 import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "./commands.js";
 import { projectRecord, reviewRecord, stakeholderRecord, uniqueByBusinessId } from "./project.js";
 import { findSeries, seriesRecord, uniqueSeries } from "./series-record.js";
-import { DEFAULT_TIMEZONE, toLocalDate } from "./time.js";
+import { DEFAULT_TIMEZONE, toLocalDate, withBlockTimes } from "./time.js";
 
 export function createMemoryPort(seed = {}, options = {}) {
   let goals, goalOperations, projects, stakeholders, reviews, projectKeys, seriesRows, blocks, operations, seq;
@@ -25,7 +25,7 @@ export function createMemoryPort(seed = {}, options = {}) {
     reviews = new Map((s.reviews || []).map((r) => [r.id, reviewRecord(r, options.tz)]));
     projectKeys = new Map(s.projectKeys || []); // projectId -> last update key
     seriesRows = new Map((s.series || []).map((r) => [r.id, seriesRecord(r)]));
-    blocks = new Map((s.timeBlocks || []).map((b) => [b.id, { revision: 1, ...b }]));
+    blocks = new Map((s.timeBlocks || []).map((b) => [b.id, withBlockTimes({ revision: 1, ...b }, options.tz)]));
     operations = new Map(s.operations || []); // operationKey -> blockId
     seq = Math.max(blocks.size, ...[...blocks.keys()].map((id) => Number(id.split("_")[1]) || 0));
   };
@@ -182,7 +182,7 @@ export function createMemoryPort(seed = {}, options = {}) {
         return maybeLoseResponse({ created: false, block: clone(blocks.get(operations.get(operationKey))) });
       }
       const id = `tb_${++seq}`;
-      const block = { id, ...row, operationKey, revision: 1 };
+      const block = withBlockTimes({ id, ...row, operationKey, revision: 1 }, options.tz);
       blocks.set(id, block);
       operations.set(operationKey, id);
       save();

@@ -22,6 +22,7 @@ import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-ca
 import { createQuadrantMatrix, appendPriorityControl } from "./quadrant.js";
 import { createProjectCard, rankProjects } from "./project-card.js";
 import { createReviewForm, createReviewView } from "./review-view.js";
+import { createTodayView } from "./today-view.js";
 import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
 import { planBaseSetup, applyBaseSetup, classifySetupPlan, projectFeaturesForPlan, PROFILE } from "./base-setup.js";
@@ -39,7 +40,7 @@ let actorKey = "alice";
 let goalView = "board";
 let goalUpdatesAvailable = true;
 let seriesAvailable = true;
-const views = { workbench: renderWorkbench, projects: renderProjects, reviews: renderReviews };
+const views = { today: renderToday, workbench: renderWorkbench, projects: renderProjects, reviews: renderReviews };
 let currentView = "workbench";
 let renderVersion = 0;
 let projectFeatures = projectFeaturesForPlan([]);
@@ -98,7 +99,7 @@ async function shiftOnOpen() {
   const messages = [];
   try {
     const { moved, skippedConflict, needsReview, failed } = await runPeriodShift(port, viewer, today, { tz: TZ });
-    if ((moved || skippedConflict) && currentView === "workbench") render();
+    if ((moved || skippedConflict) && ["workbench", "today"].includes(currentView)) render();
     if (moved) messages.push(`${moved} 个目标已顺延`);
     if (skippedConflict) messages.push(`${skippedConflict} 个因已修改而跳过`);
     if (needsReview.length) messages.push(`${needsReview.length} 个超过 ${MAX_CATCH_UP_DAYS} 天，请核对`);
@@ -118,7 +119,7 @@ async function generateOnOpen() {
   try {
     const { created, failed } = await generateSeriesWindow(port, viewer, today);
     if (!created || viewer.userId !== actor().userId) return;
-    if (currentView === "workbench") render();
+    if (["workbench", "today"].includes(currentView)) render();
     const li = document.createElement("li");
     li.textContent = `${fmtClock(Date.now())} 重复系列已生成 ${created} 个安排${failed ? "，部分安排请刷新补齐" : ""}`;
     $("#log").prepend(li);
@@ -345,6 +346,13 @@ function closeStaleMenu(blocks) {
   if (!b || blockVersion(b) !== pop.dataset.version) pop.remove();
 }
 
+function runBlockAction(block, command, viewerId) {
+  const done = command === completeBlock;
+  return runCardAction(`${done ? "完成" : "取消安排"}「${block.title}」`, command, {
+    blockId: block.id, expectedRevision: block.revision, expected: block, operationKey: newKey(done ? "done" : "cancel"),
+  }, viewerId);
+}
+
 function openBlockMenu(e, b) {
   document.querySelector(".popover")?.remove();
   const pop = document.createElement("div");
@@ -357,10 +365,7 @@ function openBlockMenu(e, b) {
     btn.onclick = () => { pop.remove(); return run?.(); };
     pop.append(btn);
   };
-  const act = (label, fn, prefix) => button(label, () => {
-    const args = { blockId: b.id, expectedRevision: b.revision, expected: snapshotOf(b), operationKey: newKey(prefix) };
-    return runCommand(`${label}「${b.title}」`, () => fn(port, actor(), args));
-  });
+  const viewerId = actor().userId;
   if (b.occurrenceKey) {
     const heading = document.createElement("strong");
     heading.textContent = "重复系列";
@@ -368,8 +373,8 @@ function openBlockMenu(e, b) {
     button("修改时间…", () => openOccurrence(b, true));
     button("取消…", () => openOccurrence(b, false));
   }
-  act("完成", completeBlock, "done");
-  if (!b.occurrenceKey) act("取消安排", cancelBlock, "cancel");
+  button("完成", () => runBlockAction(b, completeBlock, viewerId));
+  if (!b.occurrenceKey) button("取消安排", () => runBlockAction(b, cancelBlock, viewerId));
   button("关闭");
   document.body.append(pop);
   pop.style.left = `${Math.max(8, Math.min(e.clientX, window.innerWidth - pop.offsetWidth - 8))}px`;
@@ -634,14 +639,52 @@ async function renderReviews(version) {
   }));
 }
 
+const focusKey = (userId, date) => `focus:${userId}:${date}`;
+const temporaryPins = new Map();
+
+async function renderToday(version) {
+  const list = $("#today");
+  const viewer = actor();
+  if (!list.childElementCount) list.textContent = "正在读取今日安排…";
+  const [goals, blocks, projects, reviews] = await Promise.all([
+    port.listGoals(), port.listTimeBlocks(), port.listProjects(), projectFeatures.reviewsAvailable ? port.listReviews() : [],
+  ]);
+  if (version !== renderVersion) return;
+  const key = focusKey(viewer.userId, today);
+  let pinnedId = temporaryPins.get(key);
+  if (!temporaryPins.has(key)) {
+    try { pinnedId = localStorage.getItem(key); } catch { /* Storage may be disabled in the host. */ }
+  }
+  const show = () => list.replaceChildren(createTodayView(document, {
+    ...projectFeatures, goals, blocks, projects, reviews, viewer, today, tz: TZ, pinnedId, seriesAvailable,
+    temporaryPin: temporaryPins.has(key),
+    onSchedule: openForm, onRecord: openReview, onWorkbench: () => switchView("workbench"),
+    onComplete: (block) => runBlockAction(block, completeBlock, viewer.userId),
+    onCancel: (block) => runBlockAction(block, cancelBlock, viewer.userId),
+    onPin(id) {
+      if (key !== focusKey(actor().userId, wallParts(Date.now(), TZ).date)) return render();
+      try {
+        if (id) localStorage.setItem(key, id);
+        else localStorage.removeItem(key);
+        temporaryPins.delete(key);
+      } catch { temporaryPins.set(key, id); }
+      pinnedId = id;
+      show();
+      list.querySelector(".focusGoal")?.querySelector("button")?.focus();
+    },
+  }));
+  show();
+}
+
 async function render() {
   if (!port) return;
+  today = wallParts(Date.now(), TZ).date;
   const version = ++renderVersion;
   try {
     await views[currentView](version);
   } catch {
     if (version !== renderVersion) return;
-    const list = $({ workbench: "#goalList", projects: "#projectList", reviews: "#reviewList" }[currentView]);
+    const list = $({ today: "#today", workbench: "#goalList", projects: "#projectList", reviews: "#reviewList" }[currentView]);
     list.textContent = "读取失败，请检查数据表和权限。";
     const retry = document.createElement("button");
     retry.textContent = "重试";
@@ -660,7 +703,7 @@ function switchView(next) {
   for (const b of document.querySelectorAll(".views button")) {
     b.setAttribute("aria-pressed", String(b.getAttribute("aria-controls") === next));
   }
-  render();
+  return render();
 }
 
 function setupViews() {
@@ -668,6 +711,17 @@ function setupViews() {
     button.disabled = false;
     button.onclick = () => switchView(button.getAttribute("aria-controls"));
   }
+  return window.innerWidth < 768 ? switchView("today") : render();
+}
+
+// A sidebar can stay open overnight. Expire the pin at instance midnight.
+function watchMidnight() {
+  const midnight = wallToInstant(`${addDays(today, 1)}T00:00`, TZ);
+  window.setTimeout(() => {
+    today = wallParts(Date.now(), TZ).date;
+    if (currentView === "today") render();
+    watchMidnight();
+  }, Math.max(1000, midnight - Date.now()));
 }
 
 async function connectBase() {
@@ -698,8 +752,8 @@ async function connectBase() {
   port = p;
   let timer = null;
   for (const [table, ...affected] of [
-    [s.timeBlocks, "workbench"], [s.goals, "workbench"], [s.stakeholders, "projects"],
-    [s.projects, "projects", "reviews"], [s.reviews, "projects", "reviews"],
+    [s.timeBlocks, "workbench", "today"], [s.goals, "workbench", "today"], [s.stakeholders, "projects"],
+    [s.projects, "projects", "reviews", "today"], [s.reviews, "projects", "reviews", "today"],
   ]) {
     if (!table) continue;
     const t = table.table;
@@ -820,6 +874,7 @@ async function init() {
     sel.onchange = () => {
       actorKey = sel.value;
       document.querySelector(".popover")?.remove();
+      $("#today").replaceChildren();
       $("#projectList").replaceChildren();
       $("#reviewList").replaceChildren();
       if ($("#reviewDialog").open) $("#reviewDialog").close();
@@ -842,7 +897,9 @@ async function init() {
   };
   // Another real tab wrote to the shared store: show its data (this tab's
   // writes would hit a revision conflict anyway, never overwrite it).
-  window.addEventListener("storage", (e) => { if (e.key === STORE_KEY) render(); });
+  window.addEventListener("storage", (e) => {
+    if (e.key === STORE_KEY || (currentView === "today" && e.key === focusKey(actor().userId, today))) render();
+  });
   setupGoalsToggle();
   document.querySelectorAll(".tabs [role=tab]").forEach((t) => {
     t.onclick = () => {
@@ -854,8 +911,8 @@ async function init() {
   });
   setupNewGoal();
   setupNewProject();
-  setupViews();
-  await render();
+  await setupViews();
+  watchMidnight();
   await shiftOnOpen();
   await generateOnOpen();
 }

@@ -17,7 +17,7 @@
 // (see packages/installer/src/plan.js). Domain ids are Base record ids.
 
 import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "../../rules/src/commands.js";
-import { DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
+import { DEFAULT_TIMEZONE, wallParts, wallToInstant, withBlockTimes } from "../../rules/src/time.js";
 import { projectRecord, reviewRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
 import { findSeries, seriesRecord, uniqueSeries } from "../../rules/src/series-record.js";
 
@@ -300,7 +300,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     }
     return values;
   }
-  const toBlock = ({ recordId, cells: c }) => ({
+  const toBlock = ({ recordId, cells: c }) => withBlockTimes({
     id: recordId,
     businessId: readText(c.business_id),
     title: readText(c.title),
@@ -310,6 +310,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     startMs: readTimestamp(c.start_at),
     endMs: readTimestamp(c.end_at),
     allDay: c.all_day === true,
+    ...(c.all_day === true && { allDayStart: readDate(c.all_day_start, tz), allDayEnd: readDate(c.all_day_end, tz) }),
     timezone: readText(c.timezone) || tz,
     state: readSelect(c.state) || "planned",
     seriesId: readLinkIds(c.series)[0] ?? null,
@@ -319,7 +320,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     operationKey: readText(c.operation_key),
     lastOperationKey: readText(c.last_operation_key),
     revision: readNumber(c.revision) ?? 1,
-  });
+  }, tz);
 
   /** All blocks with duplicates (same operation_key) collapsed to the canonical row. */
   async function blocks() {
@@ -494,13 +495,16 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       const existing = canonicalByOperation(await blocksByOperation(operationKey)).get(operationKey);
       if (existing) return maybeLoseResponse({ created: false, block: existing });
       const owner = row.owner || { id: row.ownerId };
+      const firstDay = row.allDay && (row.allDayStart ?? row.date);
+      const times = firstDay
+        ? { all_day_start: writeDate(firstDay), all_day_end: writeDate(row.allDayEnd ?? row.endDate ?? firstDay) }
+        : { start_at: row.startMs, end_at: row.endMs };
       const values = {
         ...recurrenceValues(row),
+        ...times,
         title: writeText(row.title),
         business_id: writeText(`tb:${operationKey}`),
         owner: [owner],
-        start_at: row.startMs,
-        end_at: row.endMs,
         all_day: Boolean(row.allDay),
         timezone: writeText(row.timezone || tz),
         state: selectValue("timeBlocks", "state", row.state || "planned"),

@@ -42,13 +42,13 @@ function element(tag) {
   };
 }
 
-async function openPage(base, name) {
+async function openPage(base, name, width = 1024) {
   const nodes = {};
   for (const [markup, tag, id] of html.matchAll(/<(\w+)[^>]* id="(\w+)"[^>]*>/g)) {
     nodes["#" + id] = Object.assign(element(tag), { hidden: markup.includes(" hidden") });
   }
-  const buttons = [...html.matchAll(/<button [^>]*aria-controls="(\w+)" aria-pressed="\w+"/g)]
-    .map(([, id]) => Object.assign(element("button"), { "aria-controls": id }));
+  const buttons = Object.fromEntries([...html.matchAll(/<button [^>]*aria-controls="(\w+)" aria-pressed="(\w+)"/g)]
+    .map(([, id, pressed]) => [id, Object.assign(element("button"), { "aria-controls": id, "aria-pressed": pressed })]));
   const tabs = [...html.matchAll(/<button role="tab" data-view="(\w+)"/g)]
     .map(([, view]) => Object.assign(element("button"), { dataset: { view } }));
   nodes[".layout"] = nodes["#workbench"];
@@ -61,17 +61,19 @@ async function openPage(base, name) {
   form.reset = () => { form.elements.title.value = form.elements.dueDate.value = ""; };
   const doc = {
     body: element("body"), createElement: element, querySelector: (selector) => nodes[selector] || doc.body.querySelector(selector),
-    querySelectorAll: (selector) => selector === ".views button" ? buttons : selector === ".tabs [role=tab]" ? tabs : [],
+    querySelectorAll: (selector) => selector === ".views button" ? Object.values(buttons) : selector === ".tabs [role=tab]" ? tabs : [],
   };
   let reloads = 0;
+  const timers = [];
   Object.assign(globalThis, {
-    document: doc, window: { addEventListener() {} }, location: { reload() { reloads++; } },
+    document: doc, window: { innerWidth: width, addEventListener() {}, setTimeout(fn, delay) { timers.push({ fn, delay }); } },
+    location: { reload() { reloads++; } },
     Option: class { constructor(text, value) { this.textContent = text; this.value = value; } },
     __osbornBitable: base && { base, bridge: { async getUserId() { return "viewer"; } } },
   });
   await import(`../src/app.js?${name}`);
   await settled();
-  return { nodes, buttons, tabs, reloads: () => reloads };
+  return { nodes, buttons, tabs, timers, reloads: () => reloads };
 }
 
 afterEach(() => {
@@ -199,13 +201,13 @@ test("sidebar opens F0, resumes a failed upgrade, and wires F1 project actions t
   assert.match(nodes["#upgradeDetail"].textContent, /相关人、复盘、重复系列/);
   assert.equal(nodes["#workbench"].hidden, false);
   assert.ok(nodes["#grid"].childElementCount);
-  buttons[1].onclick();
+  buttons.projects.onclick();
   await settled();
   assert.equal(nodes["#projects"].hidden, false);
   assert.equal(nodes["#workbench"].hidden, true);
   assert.match(nodes["#projectList"].textContent, /已有项目.*上方升级数据表/);
   assert.equal(nodes["#projectList"].querySelectorAll("form").length, 0);
-  buttons[0].onclick();
+  buttons.workbench.onclick();
   await settled();
   assert.equal(nodes["#workbench"].hidden, false);
 
@@ -224,7 +226,7 @@ test("sidebar opens F0, resumes a failed upgrade, and wires F1 project actions t
 
   const upgraded = await openPage(base, "ready");
   assert.equal(upgraded.nodes["#upgrade"].hidden, true);
-  upgraded.buttons[1].onclick();
+  upgraded.buttons.projects.onclick();
   await settled();
   const form = upgraded.nodes["#newProject"];
   assert.equal(form.hidden, false);
@@ -501,21 +503,21 @@ test("review tab handles F0, and opens the project center from an empty F1 insta
   await applyBaseSetup(base, MANIFEST, { profile: "F0" });
   await createBaseSdkPort(base).addMemberOnce("viewer", "member");
   const old = await openPage(base, "reviews-old");
-  old.buttons[2].click();
+  old.buttons.reviews.click();
   await settled();
   assert.equal(old.nodes["#reviews"].hidden, false);
   assert.match(old.nodes["#reviewList"].textContent, /升级数据表/);
   assert.equal(button(old.nodes["#reviewList"], "记录复盘"), undefined);
   await applyBaseSetup(base, MANIFEST);
   const { nodes, buttons } = await openPage(base, "reviews-empty");
-  buttons[2].click();
+  buttons.reviews.click();
   await settled();
-  assert.equal(buttons[2]["aria-pressed"], "true");
+  assert.equal(buttons.reviews["aria-pressed"], "true");
   assert.equal(nodes[".weekControls"].hidden, true);
   button(nodes["#reviewList"], "打开项目中心").click();
   await settled();
   assert.equal(nodes["#projects"].hidden, false);
-  assert.equal(buttons[1]["aria-pressed"], "true");
+  assert.equal(buttons.projects["aria-pressed"], "true");
 });
 
 test("reviews and project details share a dialog, preserve a conflicting edit and immediately refresh scores in Base", async (t) => {
@@ -537,7 +539,7 @@ test("reviews and project details share a dialog, preserve a conflicting edit an
   const { nodes, buttons } = await openPage(base, "reviews-full");
   const list = nodes["#reviewList"];
   const cards = nodes["#projectList"];
-  buttons[2].click();
+  buttons.reviews.click();
   await settled();
   assert.match(list.textContent, /样例.*逾期 2 天.*同事.*第一轮/);
   button(list, "记录复盘").click();
@@ -555,7 +557,7 @@ test("reviews and project details share a dialog, preserve a conflicting edit an
   assert.match(list.querySelector(".reviewHistory").textContent, /2026-11-01.*样例.*我.*<b>第二轮<\/b>\n继续回访/);
   assert.equal((await port.listReviews()).length, 2);
   assert.equal((await port.getProject(project.id)).nextReview, "2026-10-30");
-  buttons[1].click();
+  buttons.projects.click();
   await settled();
   assert.match(cards.textContent, /下次复盘 2026-11-06.*复盘逾期压力0.*手动紧急度 71.*上次复盘.*2026-11-01.*<b>第二轮<\/b>/);
   assert.doesNotMatch(cards.textContent, /继续回访/);
@@ -571,7 +573,7 @@ test("reviews and project details share a dialog, preserve a conflicting edit an
 
 test("local preview resolves reviewer labels and clears review content when switching identities", async () => {
   const { nodes, buttons } = await openPage(null, "reviews-local");
-  buttons[2].click();
+  buttons.reviews.click();
   await settled();
   const list = nodes["#reviewList"];
   assert.match(list.textContent, /待复盘.*新品试点.*逾期 2 天.*记录复盘/);
@@ -597,7 +599,7 @@ test("another viewer's review refreshes the open project score and queue without
   let added;
   reviews.table.onRecordAdd = (fn) => { added = fn; };
   const { nodes, buttons } = await openPage(base, "reviews-events");
-  buttons[1].click();
+  buttons.projects.click();
   await settled();
   const list = nodes["#projectList"];
   assert.match(list.textContent, /复盘逾期压力9/);
@@ -608,7 +610,7 @@ test("another viewer's review refreshes the open project score and queue without
   added();
   await settled();
   assert.match(list.textContent, /复盘逾期压力0.*已跟进/);
-  buttons[2].click();
+  buttons.reviews.click();
   await settled();
   const queue = nodes["#reviewList"];
   assert.match(queue.querySelector(".reviewSoon").textContent, /样例/);
@@ -617,4 +619,174 @@ test("another viewer's review refreshes the open project score and queue without
   await settled();
   assert.doesNotMatch(queue.querySelector(".reviewSoon").textContent, /样例/);
   assert.equal((await port.getProject(project.id)).revision, 1);
+});
+
+test("Today is first, defaults below 768px only, and empty focus opens the workbench", async () => {
+  for (const width of [320, 375, 767, 768, 1024, 1440]) {
+    const { buttons, nodes } = await openPage(null, "width-" + width, width);
+    assert.deepEqual(Object.keys(buttons), ["today", "workbench", "projects", "reviews"]);
+    assert.equal(buttons.today["aria-pressed"], String(width < 768));
+    assert.equal(nodes["#today"].hidden, width >= 768);
+    assert.equal(nodes["#workbench"].hidden, width < 768);
+    assert.equal(nodes[".weekControls"].hidden, width < 768);
+    if (width >= 768) await buttons.today.onclick();
+    nodes["#actor"].value = "guest";
+    nodes["#actor"].onchange();
+    await settled();
+    assert.doesNotMatch(nodes["#today"].textContent, /完成试点方案初稿|新品试点|约三位种子用户访谈/);
+    await button(nodes["#today"], "打开工作台").onclick();
+    assert.equal(nodes["#workbench"].hidden, false);
+    assert.equal(nodes[".weekControls"].hidden, false);
+    assert.equal(buttons.workbench["aria-pressed"], "true");
+  }
+});
+
+test("local focus persists only for that user and instance date and resets on an open page at midnight", async (t) => {
+  let now = Date.parse("2026-12-15T15:59:00Z");
+  t.mock.method(Date, "now", () => now);
+  const storage = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key),
+  };
+  const key = "osborn-pa-workbench:v1";
+  await openPage(null, "today-seed", 375);
+  const data = JSON.parse(storage.get(key));
+  data.goals[1].bucket = "today";
+  const original = JSON.stringify(data);
+  storage.set(key, original);
+  const first = await openPage(null, "today-pin", 375);
+  const list = first.nodes["#today"];
+  assert.match(list.querySelector(".focusGoal").textContent, /完成试点方案初稿/);
+  button(list, "设为焦点").click();
+  assert.equal(storage.get("focus:u_alice:2026-12-15"), "g2");
+  assert.match(list.querySelector(".focusGoal").textContent, /约三位种子用户访谈/);
+  assert.equal(storage.get(key), original);
+  button(list, "取消固定").click();
+  assert.ok(!storage.has("focus:u_alice:2026-12-15"));
+  button(list, "设为焦点").click();
+  const { nodes, timers } = await openPage(null, "today-reload", 375);
+  const focus = () => nodes["#today"].querySelector(".focusGoal").textContent;
+  assert.match(focus(), /约三位种子用户访谈/);
+  const change = async (value) => {
+    nodes["#actor"].value = value;
+    nodes["#actor"].onchange();
+    await settled();
+  };
+  await change("bob");
+  assert.match(focus(), /评审定价假设/);
+  assert.doesNotMatch(nodes["#today"].textContent, /约三位种子用户访谈/);
+  await change("alice");
+  assert.match(focus(), /约三位种子用户访谈/);
+  assert.equal(timers[0].delay, 60000);
+  now += timers[0].delay;
+  timers[0].fn();
+  await settled();
+  assert.match(nodes["#today"].textContent, /12月16日 周三/);
+  assert.match(focus(), /完成试点方案初稿/);
+  assert.equal(storage.get(key), original);
+});
+
+test("Base Today refreshes after shift and generation, reuses both forms and writes only the chosen block", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-16T01:00Z")); // Dec 15 in this instance
+  const { base } = emptyBase();
+  const timezone = "America/Los_Angeles";
+  await applyBaseSetup(base, MANIFEST, { timezone });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { goal } = await port.createGoalOnce("goal", {
+    title: "写提案", ownerId: "viewer", lastShiftDate: "2026-12-14", bucket: "tomorrow",
+  });
+  await port.createSeriesOnce("series", {
+    seriesId: "daily", title: "晨会", goalId: goal.id, ownerId: "viewer", frequency: "daily",
+    timezone, startLocal: "2026-12-15T08:00", durationMinutes: 30, endMode: "date", until: "2026-12-16",
+  });
+  const { project } = await port.createProjectOnce("project", {
+    title: "样例", ownerId: "viewer", nextReview: "2026-12-15", reviewCadenceDays: 7,
+  });
+  const { nodes } = await openPage(base, "today-base", 375);
+  const list = nodes["#today"];
+  assert.match(list.textContent, /12月15日 周二.*写提案.*晨会.*08:00–08:30.*↻.*样例/);
+  button(list, "安排…").click();
+  assert.ok(nodes["#form"].open);
+  assert.equal(nodes["#scheduleForm"].date.value, "2026-12-15");
+  await submitDialog(nodes["#scheduleForm"]);
+  const row = (name) => list.querySelector(".todaySchedule").querySelectorAll("li").find((el) => el.textContent.includes(name));
+  assert.match(row("写提案").textContent, /09:00–10:00/);
+  await button(row("写提案"), "完成").onclick();
+  await settled();
+  await button(row("晨会"), "取消").onclick();
+  await settled();
+  assert.match(row("写提案").textContent, /已完成/);
+  assert.match(row("晨会").textContent, /已取消/);
+  assert.equal(list.querySelector(".todaySchedule").querySelectorAll("button").length, 0);
+  const [first, next, scheduled] = await port.listTimeBlocks();
+  assert.equal(first.recurrenceException, "cancelled");
+  assert.equal(next.state, "planned");
+  assert.equal(scheduled.state, "done");
+  assert.equal(scheduled.source, "workbench_form");
+  assert.equal((await port.getGoal(goal.id)).status, "not_started");
+  button(list, "记录复盘").click();
+  const dialog = nodes["#reviewDialog"];
+  assert.ok(dialog.open);
+  const form = dialog.querySelector("form");
+  form.querySelector("textarea").value = "已跟进";
+  await submitDialog(form);
+  assert.equal(dialog.open, false);
+  assert.equal((await port.getProject(project.id)).nextReview, "2026-12-22");
+  assert.match(list.textContent, /没有待复盘的项目/);
+  assert.match(nodes["#log"].textContent, /记录复盘.*已保存.*取消安排.*已保存.*完成.*已保存/);
+});
+
+test("Base Today handles a legacy instance, stale blocks, and live updates to other members' busy count", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { profile: "F0" });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "admin");
+  const { timeBlocks } = await port.loadSchema();
+  let refresh;
+  timeBlocks.table.onRecordAdd = (fn) => { refresh = fn; };
+  const row = { title: "初稿", ownerId: "viewer", startMs: Date.now(), endMs: Date.now() + 60000 };
+  const { block } = await port.createTimeBlockOnce("mine", row);
+  const { nodes } = await openPage(base, "today-f0", 375);
+  const list = nodes["#today"];
+  assert.match(list.textContent, /初稿.*升级数据表/);
+  assert.equal(button(list, "记录复盘"), undefined);
+  await timeBlocks.table.setRecord(block.id, { fields: { [timeBlocks.fields.get("start_at").id]: row.startMs - 60000 } });
+  await button(list, "取消").onclick();
+  await settled();
+  assert.match(nodes["#log"].textContent, /版本冲突/);
+  assert.equal((await port.getTimeBlock(block.id)).state, "planned");
+  t.mock.method(globalThis, "setTimeout", (fn) => setImmediate(fn));
+  await port.createTimeBlockOnce("other", { ...row, ownerId: "other", title: "保密内容" });
+  refresh();
+  await settled();
+  assert.match(list.textContent, /其他成员今天有 1 段忙碌/);
+  assert.doesNotMatch(list.textContent, /保密内容/);
+});
+
+test("blocked device storage keeps the pin on the open page and explains the limitation", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  for (const title of ["A", "B"]) {
+    await port.createGoalOnce(title, { title, ownerId: "viewer", bucket: "today" });
+  }
+  const blocked = () => { throw new Error("unavailable"); };
+  globalThis.localStorage = { getItem: blocked, setItem: blocked, removeItem: blocked };
+  const { nodes, buttons } = await openPage(base, "today-blocked", 375);
+  const page = nodes["#today"];
+  button(page, "设为焦点").click();
+  assert.match(page.textContent, /关闭页面后会失效/);
+  assert.equal(document.activeElement, button(page, "安排…"));
+  await buttons.workbench.onclick();
+  await buttons.today.onclick();
+  assert.match(page.querySelector(".focusGoal").textContent, /^B/);
+  button(page, "取消固定").click();
+  assert.match(page.querySelector(".focusGoal").textContent, /^A/);
+  assert.equal(nodes["#log"].childElementCount, 0);
 });

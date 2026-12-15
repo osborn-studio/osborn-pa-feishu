@@ -25,6 +25,7 @@ export function slotToRange(dateIso, slotIndex, tz, grid = GRID) {
 
 /** Where a stored block sits on the grid (null if outside this week/grid). */
 export function blockPlacement(block, days, tz, grid = GRID) {
+  if (block.allDay) return null; // Date-only blocks cannot be dragged to timed slots.
   const s = wallParts(block.startMs, tz);
   const dayIndex = days.indexOf(s.date);
   if (dayIndex < 0) return null;

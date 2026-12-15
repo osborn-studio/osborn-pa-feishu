@@ -10,6 +10,7 @@
 <header class="bar">
   <div class="brand">
     <nav class="views" aria-label="切换视图">
+      <button type="button" aria-controls="today" aria-pressed="false" disabled>今日</button>
       <button type="button" aria-controls="workbench" aria-pressed="true">工作台</button>
       <button type="button" aria-controls="projects" aria-pressed="false" disabled>项目中心</button>
       <button type="button" aria-controls="reviews" aria-pressed="false" disabled>复盘</button>
@@ -51,6 +52,7 @@
   <button id="joinRun"></button>
   <span class="setupStatus" id="joinStatus" aria-live="polite"></span>
 </section>
+<main class="projectCenter" id="today" hidden></main>
 <main class="layout" id="workbench">
   <section class="calendar" aria-label="日历时间安排">
     <div id="grid" class="grid"></div>

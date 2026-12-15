@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBaseSdkPort, canonicalByOperation, readText, readSelect } from "../src/base-sdk-port.js";
-import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal, updateGoalPriority, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder, recordReview } from "../../rules/src/commands.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, updateGoalPriority, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder, recordReview } from "../../rules/src/commands.js";
 import { createMemoryPort } from "../../rules/src/memory-port.js";
 import { generateSeriesWindow } from "../../rules/src/series-run.js";
 import { MANIFEST } from "../../schema/manifest.js";
@@ -579,4 +579,39 @@ test("lost review responses reconcile by business id after reload in both ports"
     assert.equal(retry.status, "duplicate");
     assert.deepEqual(await again.listReviews(), [rec.review]);
   }
+});
+
+test("both ports include date-only rows in range reads and preserve their dates when completing them", async () => {
+  const { base } = emptyBase();
+  const tz = "America/Los_Angeles";
+  await applyBaseSetup(base, MANIFEST, { timezone: tz });
+  const sdk = createBaseSdkPort(base);
+  const { timeBlocks } = await sdk.loadSchema();
+  const field = (name) => timeBlocks.fields.get(name).id;
+  const startMs = Date.parse("2026-11-01T00:00:00-07:00");
+  const secondDay = Date.parse("2026-11-02T00:00:00-08:00");
+  const endMs = Date.parse("2026-11-03T00:00:00-08:00");
+  const memory = createMemoryPort({}, { tz });
+  const input = {
+    title: "全天安排", ownerId: "viewer", state: "planned", allDay: true,
+    allDayStart: "2026-11-01", allDayEnd: "2026-11-02",
+  };
+  for (const port of [sdk, memory]) {
+    const { block: { id } } = await port.createTimeBlockOnce("two-days", input);
+    const [row] = await port.listTimeBlocks({ fromMs: secondDay, toMs: endMs });
+    assert.deepEqual([row.id, row.allDay, row.startMs, row.endMs], [id, true, startMs, endMs]);
+    assert.deepEqual(await port.listTimeBlocks({ fromMs: endMs }), []);
+    assert.deepEqual(await port.listTimeBlocks({ toMs: startMs }), []);
+    const receipt = await completeBlock(port, { userId: "viewer", role: "member" }, {
+      blockId: id, operationKey: "finish-day", expectedRevision: row.revision, expected: row,
+    });
+    assert.equal(receipt.status, "committed");
+    const after = await port.getTimeBlock(id);
+    assert.deepEqual([after.startMs, after.endMs, after.state], [startMs, endMs, "done"]);
+  }
+  const [stored] = timeBlocks.table.records.values();
+  assert.equal(stored[field("start_at")], undefined);
+  assert.equal(stored[field("end_at")], undefined);
+  assert.equal(stored[field("all_day_start")], startMs);
+  assert.equal(stored[field("all_day_end")], secondDay);
 });

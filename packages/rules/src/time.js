@@ -109,3 +109,17 @@ export function wallToInstant(localDateTime, tz = DEFAULT_TIMEZONE) {
   if (second !== ms) ms = Math.min(ms, second);
   return ms;
 }
+
+// Date-only blocks use inclusive calendar dates, like all-day occurrences.
+// Project to the same half-open interval as a timed block for range reads.
+export function withBlockTimes(block, tz = DEFAULT_TIMEZONE) {
+  if (!block.allDay || (Number.isFinite(block.startMs) && Number.isFinite(block.endMs))) return block;
+  const first = toLocalDate(block.allDayStart ?? block.date, tz);
+  const last = toLocalDate(block.allDayEnd ?? block.endDate ?? first, tz);
+  if (!first || !last || last < first) return block;
+  return {
+    ...block,
+    startMs: wallToInstant(`${first}T00:00`, tz),
+    endMs: wallToInstant(`${addDays(last, 1)}T00:00`, tz),
+  };
+}

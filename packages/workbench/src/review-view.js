@@ -47,7 +47,7 @@ export function createProjectReview(document, project, { tz, reviewsAvailable = 
   return row;
 }
 
-function queueSection(document, projects, due, today, onRecord) {
+export function createReviewQueue(document, projects, due, today, onRecord) {
   const section = element(document, "section", due ? "reviewDue" : "reviewSoon");
   const heading = element(document, "h2", "", due ? "待复盘" : "即将复盘");
   heading.append(element(document, "span", "reviewCount", projects.length));
@@ -101,7 +101,7 @@ function historySection(document, projects, reviews, tz, reviewerLabel) {
 export function createReviewView(document, {
   projects, reviews, viewer, today, tz, reviewerLabel, reviewsAvailable = true, canRecordReviews = true, onRecord, onProjects,
 }) {
-  const view = element(document, "div", "reviewSections");
+  const view = element(document, "div", "viewSections");
   if (!reviewsAvailable) {
     view.append(element(document, "p", "hint", upgradeHint));
     return view;
@@ -124,8 +124,8 @@ export function createReviewView(document, {
     .sort((a, b) => a.nextReview.localeCompare(b.nextReview));
   const record = canRecordReviews ? onRecord : null;
   view.append(
-    queueSection(document, queue.filter((p) => p.nextReview <= today), true, today, record),
-    queueSection(document, queue.filter((p) => p.nextReview > today), false, today, record),
+    createReviewQueue(document, queue.filter((p) => p.nextReview <= today), true, today, record),
+    createReviewQueue(document, queue.filter((p) => p.nextReview > today), false, today, record),
     historySection(document, visible, reviews, tz, reviewerLabel),
   );
   return view;

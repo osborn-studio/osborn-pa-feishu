@@ -7,6 +7,10 @@ const CELLS = {
   not_important_not_urgent: { title: "不重要不紧急", hint: "可以放下", important: false, urgent: false },
 };
 
+export function quadrantLabel(key) {
+  return CELLS[key].title;
+}
+
 // The caller supplies readable goals and the same card renderer as the board.
 export function createQuadrantMatrix(document, goals, { renderCard }) {
   const groups = new Map(QUADRANTS.map((key) => [key, []]));
@@ -21,7 +25,7 @@ export function createQuadrantMatrix(document, goals, { renderCard }) {
     const section = document.createElement("section");
     section.className = "quadrantCell";
     const heading = document.createElement("h2");
-    heading.textContent = `${CELLS[key].title}（${items.length}）`;
+    heading.textContent = `${quadrantLabel(key)}（${items.length}）`;
     const hint = document.createElement("p");
     hint.className = "quadrantHint";
     hint.textContent = CELLS[key].hint;
@@ -57,7 +61,7 @@ function priorityForm(document, goal, onSave, toggle) {
   for (const key of QUADRANTS) {
     const option = document.createElement("option");
     option.value = key;
-    option.textContent = CELLS[key].title;
+    option.textContent = quadrantLabel(key);
     quadrant.append(option);
   }
   quadrant.value = goal.quadrant;

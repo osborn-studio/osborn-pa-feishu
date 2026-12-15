@@ -39,3 +39,8 @@ test("moving keeps the duration", () => {
   assert.equal(m.startMs, Date.parse("2026-11-05T12:00:00+08:00"));
   assert.equal(m.endMs - m.startMs, 90 * 60_000);
 });
+
+test("an all-day range is not a draggable timed slot", () => {
+  const block = { ...slotToRange("2026-11-03", 4, tz), allDay: true };
+  assert.equal(blockPlacement(block, weekDays("2026-11-03"), tz), null);
+});
