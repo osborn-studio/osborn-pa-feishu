@@ -117,6 +117,7 @@ dialog button, .popover button { min-height: 38px; }
 .notice button { font-weight: 600; }
 .notice[hidden] { display: none; }
 .setupStatus, .setupDetail { color: var(--muted); font-size: 12px; }
+.setupStatus, .setupDetail, #upgradeDetail { white-space: pre-line; }
 .layout[hidden], .log[hidden] { display: none; }
 .newgoal[hidden] { display: none; }
 .goalsToggle { display: none; margin-left: auto; }

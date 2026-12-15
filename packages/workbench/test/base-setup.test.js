@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planBaseSetup, applyBaseSetup, classifySetupPlan, toSdkField } from "../src/base-setup.js";
+import { planBaseSetup, applyBaseSetup, classifySetupPlan, readStructure, toSdkField } from "../src/base-setup.js";
 import { createBaseSdkPort } from "../src/base-sdk-port.js";
 import { joinWorkspace } from "../../rules/src/commands.js";
 import { MANIFEST } from "../../schema/manifest.js";
@@ -99,6 +99,39 @@ test("an existing field with the wrong type stops setup before any write", async
   const tablesBefore = f.tables.length;
   await assert.rejects(applyBaseSetup(f.base, MANIFEST), /成员\.account/);
   assert.equal(f.tables.length, tablesBefore);
+});
+
+test("SDK select names and link targets reach the planner, drift prevents structural and seed writes", async () => {
+  const f = emptyBase();
+  await applyBaseSetup(f.base, MANIFEST);
+  const goals = f.tables.find((t) => t.name === "目标任务");
+  const status = goals.metas.find((m) => m.name === "status");
+  const project = goals.metas.find((m) => m.name === "project");
+  const { tables } = await readStructure(f.base);
+  const fields = tables.find((t) => t.name === goals.name).fields;
+  assert.deepEqual(fields.find((m) => m.name === "status").options, ["not_started", "in_progress", "done", "stalled"]);
+  assert.equal(fields.find((m) => m.name === "project").tableId, project.property.tableId);
+  status.property.options = status.property.options.filter((o) => o.name !== "done");
+  project.property.tableId = goals.id;
+  const writes = f.writes;
+  const plan = await planBaseSetup(f.base, MANIFEST);
+  assert.deepEqual(plan.conflicts.map((c) => c.field), ["project", "status"]);
+  await assert.rejects(applyBaseSetup(f.base, MANIFEST), /done/);
+  assert.equal(f.writes, writes);
+});
+
+test("an unreadable settings page never counts as an empty settings table on retry", async () => {
+  const f = emptyBase({ pageLimit: 2 });
+  await applyBaseSetup(f.base, MANIFEST, { profile: "F0" });
+  const settings = f.tables.find((t) => t.name === "实例设置");
+  const read = settings.getRecords;
+  settings.getRecords = async (args) => {
+    if (args.pageToken) throw new Error("denied");
+    return read(args);
+  };
+  const writes = f.writes;
+  await assert.rejects(applyBaseSetup(f.base, MANIFEST));
+  assert.equal(f.writes, writes);
 });
 
 test("toSdkField maps planner specs to SDK field configs", () => {

@@ -6,18 +6,20 @@ export function uiCapabilities(actor, { goal = null, project = null, block = nul
   const notJoined = !actor?.userId || actor.registered === false;
   const inactive = notJoined && actor?.canJoin === false;
   const guest = !notJoined && actor.role === "guest";
-  const canWrite = canWriteWorkspace(actor);
-  const editable = canEditTimeBlock(actor, block) && !block.busy && !block.pending && block.state !== "cancelled"
+  // An upgrade block suspends writes without changing project visibility or
+  // redacting a member's own calendar as if they had become a guest.
+  const canWrite = !actor?.readOnly && canWriteWorkspace(actor);
+  const editable = canWrite && canEditTimeBlock(actor, block) && !block.busy && !block.pending && block.state !== "cancelled"
     && (!block.occurrenceKey || (seriesAvailable && block.state !== "done"));
   return {
     notJoined, inactive, guest, canWrite,
     canUseDiagnostics: canWrite && actor.role === "admin",
-    canCreateGoal: canCreateGoal(actor),
-    canCreateProject: canCreateProject(actor),
+    canCreateGoal: canWrite && canCreateGoal(actor),
+    canCreateProject: canWrite && canCreateProject(actor),
     canReadProject: canReadProject(actor, project),
-    canEditProject: canEditProject(actor, project),
+    canEditProject: canWrite && canEditProject(actor, project),
     canReadGoal: canReadGoal(actor, goal, project),
-    canScheduleGoal: canScheduleGoal(actor, goal, project) && !goal.archived,
+    canScheduleGoal: canWrite && canScheduleGoal(actor, goal, project) && !goal.archived,
     canEditTimeBlock: editable,
     canMoveBlock: editable && !block.allDay,
     canEditSeries: editable && Boolean(block.occurrenceKey && block.seriesId) && !block.allDay,
@@ -50,6 +52,7 @@ const afterJoining = {
 };
 
 export function accessHint(viewer, view) {
+  if (viewer?.readOnly) return "数据表需要修复，当前只能查看。";
   const { inactive, notJoined, guest } = uiCapabilities(viewer);
   if (inactive) return reasonMessage("member_inactive");
   if (notJoined) return `加入工作台后可以${afterJoining[view]}`;

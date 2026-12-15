@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planInstall } from "../src/plan.js";
+import { classifyInstall, planInstall } from "../src/plan.js";
 import { loadManifest } from "../../schema/manifest-hash.mjs";
 
 const manifest = loadManifest();
@@ -10,10 +10,70 @@ function apply(current, steps) {
   const tables = structuredClone(current.tables);
   for (const s of steps) {
     if (s.op === "create_table") tables.push({ name: s.table, fields: [{ name: s.primary.name, type: s.primary.type }] });
-    if (s.op === "create_field") tables.find((t) => t.name === s.table).fields.push({ name: s.field.name, type: s.field.type });
+    if (s.op === "create_field") tables.find((t) => t.name === s.table).fields.push(structuredClone(s.field));
   }
   return { tables };
 }
+
+const installed = (profile = "F1") => apply({ tables: [] }, planInstall(manifest, profile).steps);
+const field = (current, table, name) => current.tables.find((t) => t.name === table).fields.find((f) => f.name === name);
+
+test("new ignores unrelated tables, partial includes a missing core field and interrupted seed", () => {
+  const other = { tables: [{ name: "数据表", fields: [] }] };
+  const fresh = classifyInstall(manifest, "F1", other);
+  assert.equal(fresh.state, "new");
+  assert.equal(fresh.core.length, planInstall(manifest, "F0").steps.length);
+  assert.equal(classifyInstall(manifest, "F1", apply(other, fresh.core.slice(0, 1))).state, "schema_partial");
+  const current = installed();
+  current.settings = {};
+  assert.equal(classifyInstall(manifest, "F1", current).state, "schema_partial");
+  current.settings = { instance_id: "existing", install_state: "schema_partial" };
+  assert.equal(classifyInstall(manifest, "F1", current).state, "schema_partial");
+  delete current.settings;
+  const goals = current.tables.find((t) => t.name === "目标任务");
+  goals.fields = goals.fields.filter((f) => f.name !== "status");
+  const partial = classifyInstall(manifest, "F1", current);
+  assert.equal(partial.state, "schema_partial");
+  assert.deepEqual(partial.core.map((s) => s.field.name), ["status"]);
+});
+
+test("F0 stays usable with F1 additions outstanding, including on shared tables", () => {
+  const current = installed("F0");
+  assert.equal(classifyInstall(manifest, "F0", current).state, "ready");
+  const next = classifyInstall(manifest, "F1", current);
+  assert.equal(next.state, "upgrade_available");
+  assert.deepEqual(next.core, []);
+  assert.ok(next.extra.some((s) => s.table === "时间安排" && s.field?.name === "series"));
+  current.settings = { instance_id: "existing", install_state: "schema_partial" };
+  assert.equal(classifyInstall(manifest, "F1", current).state, "upgrade_available");
+});
+
+test("ready tolerates extra fields and options, reordered options and self links", () => {
+  const current = installed();
+  current.tables[0].fields.push({ name: "自定义", type: "unknown" });
+  field(current, "目标任务", "status").options.reverse().push({ name: "自定义" });
+  const before = structuredClone(current);
+  assert.deepEqual(classifyInstall(manifest, "F1", current), {
+    state: "ready", core: [], extra: [], conflicts: [], reasons: [],
+  });
+  assert.deepEqual(current, before);
+});
+
+test("blocked_upgrade reports each managed type, option and link conflict before any additions", () => {
+  const current = installed();
+  field(current, "目标任务", "status").type = "text";
+  field(current, "复盘", "project").link_table = "目标任务";
+  field(current, "相关人", "sentiment").options = ["neutral", "extra", "neutral"];
+  current.tables = current.tables.filter((t) => t.name !== "操作记录");
+  const { state, extra, conflicts, reasons } = classifyInstall(manifest, "F1", current);
+  assert.equal(state, "blocked_upgrade");
+  assert.ok(extra.length);
+  assert.equal(conflicts.length, 3);
+  assert.equal(reasons.length, 3);
+  assert.match(reasons[0], /「目标任务」表的字段 status.*文本.*单选.*改名.*刷新/);
+  assert.match(reasons[1], /「相关人」.*sentiment.*缺少.*supportive.*blocked.*刷新/);
+  assert.match(reasons[2], /「复盘」.*project.*「目标任务」.*「项目」.*刷新/);
+});
 
 test("F0 fresh install creates the five F0 tables, then fields, links last", () => {
   const { steps, conflicts } = planInstall(manifest, "F0");

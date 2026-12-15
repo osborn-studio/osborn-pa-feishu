@@ -2,7 +2,7 @@ import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { emptyBase } from "./fake-base.js";
-import { applyBaseSetup } from "../src/base-setup.js";
+import { applyBaseSetup, readInstallSnapshot } from "../src/base-setup.js";
 import { createBaseSdkPort } from "../src/base-sdk-port.js";
 import { MANIFEST } from "../../schema/manifest.js";
 
@@ -251,6 +251,162 @@ test("sidebar opens F0, resumes a failed upgrade, and wires F1 project actions t
 });
 
 const button = (parent, label) => parent.querySelectorAll("button").find((el) => el.textContent === label);
+
+test("a reload after all links but before the seed offers to finish setup", async () => {
+  const { base } = emptyBase();
+  await assert.rejects(applyBaseSetup(base, MANIFEST, {
+    onStep({ done, total }) { if (done === total) throw new Error("paused"); },
+  }), /paused/);
+  const { nodes, reloads } = await openPage(base, "resume-seed", 375);
+  assert.equal(nodes["#setup"].hidden, false);
+  assert.equal(nodes["#join"].hidden, true);
+  assert.match(nodes["#setupDetail"].textContent, /实例设置/);
+  await nodes["#setupRun"].onclick();
+  assert.equal(reloads(), 1);
+  const { settings } = await readInstallSnapshot(base, MANIFEST);
+  assert.ok(settings.instance_id);
+  assert.equal(settings.install_state, "schema_ready");
+});
+
+test("core drift disables setup, explains the field and records the block only with settings permission", async () => {
+  for (const allowed of [false, true]) {
+    const fake = emptyBase();
+    const { base, tables } = fake;
+    await applyBaseSetup(base, MANIFEST);
+    await createBaseSdkPort(base).addMemberOnce("viewer", "admin");
+    const settings = tables.find((t) => t.name === "实例设置");
+    const goals = tables.find((t) => t.name === "目标任务");
+    const status = goals.metas.find((f) => f.name === "status");
+    status.type = 1;
+    const writes = fake.writes;
+    base.getPermission = async ({ entity, type, param }) => allowed && entity === "Cell" && type === "editable"
+      && param.tableId === settings.id && param.fieldId === settings.metas.find((f) => f.name === "value").id
+      && settings.records.has(param.recordId);
+    const { nodes, reloads } = await openPage(base, "core-drift-" + allowed);
+    assert.ok(nodes["#workbench"].hidden && !nodes["#setup"].hidden);
+    assert.ok(nodes["#setupRun"].disabled && nodes["#upgradeRun"].disabled);
+    assert.match(nodes["#setupDetail"].textContent, /「目标任务」表的字段 status.*文本.*单选.*改名.*刷新/);
+    assert.equal(fake.writes, writes + Number(allowed));
+    assert.equal((await readInstallSnapshot(base, MANIFEST)).settings.install_state, allowed ? "blocked_upgrade" : "schema_ready");
+    if (allowed) {
+      status.type = 3;
+      assert.equal(nodes["#setupRefresh"].hidden, false);
+      nodes["#setupRefresh"].click();
+      assert.equal(reloads(), 1);
+      const fixed = await openPage(base, "core-repaired");
+      assert.equal(fixed.nodes["#setup"].hidden, true);
+      assert.equal(fixed.nodes["#upgrade"].hidden, false);
+      await fixed.nodes["#upgradeRun"].onclick();
+      assert.equal((await readInstallSnapshot(base, MANIFEST)).settings.install_state, "schema_ready");
+    }
+  }
+});
+
+test("extra field drift keeps intact views read-only, including automatic writes and mobile controls", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
+  const fake = emptyBase();
+  const { base, tables } = fake;
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  await port.createGoalOnce("goal", { title: "我的目标", ownerId: "viewer", bucket: "today", lastShiftDate: "2026-12-14" });
+  await port.createProjectOnce("mine", { title: "我的项目", ownerId: "viewer" });
+  await port.createProjectOnce("other", { title: "不应展示", ownerId: "other" });
+  await port.createTimeBlockOnce("one", { title: "我的安排", ownerId: "viewer", startMs: Date.now(), endMs: Date.now() + 60000 });
+  await port.createSeriesOnce("series", {
+    seriesId: "s", title: "晨会", ownerId: "viewer", frequency: "daily", timezone: "Asia/Shanghai",
+    startLocal: "2026-12-15T08:05", durationMinutes: 15, endMode: "date", until: "2026-12-16",
+  });
+  const reviews = tables.find((t) => t.name === "复盘");
+  reviews.metas.find((f) => f.name === "project").property.tableId = tables[0].id;
+  tables[0].name = "<b>自定义</b>";
+  reviews.getRecords = async () => { throw new Error("must not read broken links"); };
+  const stakeholders = tables.find((t) => t.name === "相关人");
+  stakeholders.metas.find((f) => f.name === "sentiment").property.options.pop();
+  base.getPermission = async () => true;
+  const writes = fake.writes;
+  const { nodes, buttons } = await openPage(base, "extra-drift", 375);
+  assert.ok(nodes["#setup"].hidden && !nodes["#upgrade"].hidden);
+  assert.ok(nodes["#upgradeRun"].disabled);
+  assert.equal(nodes["#upgradeRefresh"].hidden, false);
+  const banner = nodes["#upgradeDetail"];
+  assert.match(banner.textContent, /只读.*相关人.*sentiment.*blocked.*复盘.*project.*<b>自定义<\/b>.*「项目」/s);
+  assert.equal(banner.childElementCount, 0);
+  assert.match(nodes["#today"].textContent, /我的目标.*我的安排/);
+  assert.doesNotMatch(nodes["#today"].textContent, /改时间|完成|取消|安排…/);
+  await buttons.workbench.onclick();
+  assert.equal(button(nodes["#goalList"], "安排…"), undefined);
+  assert.ok(nodes["#newGoal"].hidden && nodes["#join"].hidden);
+  assert.match(nodes["#grid"].textContent, /我的安排/);
+  assert.equal(nodes["#grid"].querySelector("button"), undefined);
+  await buttons.projects.onclick();
+  assert.ok(nodes["#newProject"].hidden);
+  assert.match(nodes["#projectList"].textContent, /我的项目/);
+  assert.doesNotMatch(nodes["#projectList"].textContent, /不应展示/);
+  assert.equal(nodes["#projectList"].querySelector("form"), undefined);
+  await buttons.reviews.onclick();
+  assert.doesNotMatch(nodes["#reviewList"].textContent, /读取失败/);
+  assert.equal(fake.writes, writes, "a member cannot write admin settings, shift goals or generate series");
+});
+
+test("a denied settings read still shows drift and prevents joining or writing", async () => {
+  const fake = emptyBase();
+  await applyBaseSetup(fake.base, MANIFEST);
+  fake.tables.find((t) => t.name === "实例设置").getRecords = async () => { throw new Error("denied"); };
+  fake.tables.find((t) => t.name === "重复系列").metas.find((f) => f.name === "frequency").property.options.pop();
+  const writes = fake.writes;
+  const { nodes } = await openPage(fake.base, "blocked-unregistered");
+  assert.equal(nodes["#workbench"].hidden, false);
+  assert.ok(nodes["#join"].hidden && nodes["#upgradeRun"].disabled);
+  assert.match(nodes["#upgradeDetail"].textContent, /重复系列.*frequency.*weekly/);
+  assert.equal(fake.writes, writes);
+});
+
+test("a blocked admin can still read today's due reviews, but cannot edit or run diagnostics", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
+  const fake = emptyBase();
+  const { base, tables } = fake;
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "admin");
+  const { project } = await port.createProjectOnce("due", { title: "到期项目", ownerId: "viewer", nextReview: "2026-12-14" });
+  await port.createReviewOnce("review", { projectId: project.id, conclusion: "上次记录", reviewedAt: Date.now() - 86400000 });
+  tables.find((t) => t.name === "操作记录").metas.find((f) => f.name === "at").type = 1;
+  const settings = tables.find((t) => t.name === "实例设置");
+  const key = settings.metas.find((f) => f.name === "key").id;
+  const [stateId] = [...settings.records].find(([, fields]) => fields[key][0].text === "install_state");
+  settings.records.delete(stateId);
+  base.getPermission = async ({ entity, type, param }) => entity === "Record" && type === "addable" && param.tableId === settings.id;
+  const writes = fake.writes;
+  globalThis.__osbornDiagnostics = true;
+  t.after(() => { delete globalThis.__osbornDiagnostics; });
+  const { nodes, buttons } = await openPage(base, "blocked-admin", 375);
+  assert.equal((await readInstallSnapshot(base, MANIFEST)).settings.install_state, "blocked_upgrade");
+  assert.ok(nodes[".faults"].hidden && nodes["#selftest"].hidden);
+  assert.equal(nodes["#otherTab"].onclick, undefined);
+  assert.match(nodes["#today"].textContent, /到期项目/);
+  assert.equal(button(nodes["#today"], "记录复盘"), undefined);
+  await buttons.reviews.onclick();
+  assert.match(nodes["#reviewList"].textContent, /上次记录/);
+  assert.equal(button(nodes["#reviewList"], "记录复盘"), undefined);
+  await openPage(base, "blocked-admin-repeat");
+  assert.equal(fake.writes, writes + 1);
+});
+
+test("a new conflict between opening and clicking upgrade disables the button and refreshes without writing", async () => {
+  const fake = emptyBase();
+  await applyBaseSetup(fake.base, MANIFEST, { profile: "F0" });
+  await createBaseSdkPort(fake.base).addMemberOnce("viewer", "admin");
+  const { nodes, reloads } = await openPage(fake.base, "drift-before-upgrade");
+  const goals = fake.tables.find((t) => t.name === "目标任务");
+  goals.metas.find((f) => f.name === "status").property.options.pop();
+  const writes = fake.writes;
+  await nodes["#upgradeRun"].onclick();
+  assert.ok(nodes["#upgradeRun"].disabled);
+  assert.match(nodes["#upgradeStatus"].textContent, /目标任务.*status.*stalled/);
+  assert.equal(reloads(), 1);
+  assert.equal(fake.writes, writes);
+});
 
 async function priorityPage(name, profile = "F1") {
   const { base } = emptyBase();

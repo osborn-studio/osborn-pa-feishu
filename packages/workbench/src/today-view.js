@@ -1,4 +1,4 @@
-import { redactBlockForViewer } from "../../rules/src/policy.js";
+import { canEditProject, redactBlockForViewer } from "../../rules/src/policy.js";
 import { compareGoals, scoreGoal } from "../../rules/src/priority.js";
 import { addDays, wallParts, wallToInstant, weekdayOf, withBlockTimes } from "../../rules/src/time.js";
 import { quadrantLabel } from "./quadrant.js";
@@ -36,8 +36,9 @@ export function todayBlocks(blocks, actor, today, tz) {
 }
 
 export function dueReviews(projects, reviews, actor, today) {
+  // A temporary schema block hides the action, not the viewer's review queue.
   return visibleReviewProjects(projects, reviews, actor)
-    .filter((p) => p.editable && p.nextReview && p.nextReview <= today)
+    .filter((p) => canEditProject(actor, p) && p.nextReview && p.nextReview <= today)
     .sort((a, b) => a.nextReview.localeCompare(b.nextReview));
 }
 

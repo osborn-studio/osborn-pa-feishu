@@ -27,7 +27,8 @@ import { createReviewForm, createReviewView } from "./review-view.js";
 import { createTodayView } from "./today-view.js";
 import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
-import { planBaseSetup, applyBaseSetup, classifySetupPlan, projectFeaturesForPlan, PROFILE } from "./base-setup.js";
+import { classifyInstall, conflictReason, isCoreField } from "../../installer/src/plan.js";
+import { readInstallSnapshot, applyBaseSetup, persistBlockedUpgrade, projectFeaturesForPlan, PROFILE } from "./base-setup.js";
 import { MANIFEST } from "../../schema/manifest.js";
 
 let TZ = DEFAULT_TIMEZONE;
@@ -161,6 +162,7 @@ async function generateOnOpen() {
 // outcome (even a rejection before storage), the faults are cleared afterwards
 // so they never leak into a later, unrelated save. exec() must reuse its key.
 async function runCommand(label, exec, viewerId = actor().userId) {
+  if (actor().readOnly) return { status: "rejected", reason: "forbidden" };
   if (viewerId !== actor().userId) return { status: "rejected", reason: "viewer_changed" };
   port.faults.loseNextResponse = $("#lose").checked;
   port.faults.failNextBeforeCommit = $("#failBefore").checked;
@@ -839,24 +841,43 @@ function watchMidnight() {
 async function connectBase() {
   $("#dataTag").textContent = "连接当前多维表格…";
   const bitable = await loadBitable();
-  // First run in this Base: offer to create the tables instead of failing.
-  const plan = await withTimeout(planBaseSetup(bitable.base, MANIFEST), 30000, "检查数据表结构");
-  const decision = classifySetupPlan(MANIFEST, plan);
-  if (decision.blocking) { showSetup(bitable.base, plan); return false; }
-  if (decision.upgrade) {
-    projectFeatures = projectFeaturesForPlan(decision.extraSteps);
-    seriesAvailable = !decision.extraSteps.some((s) => s.table === "重复系列" || s.table === "时间安排");
+  const { base } = bitable;
+  const current = await withTimeout(readInstallSnapshot(base, MANIFEST), 30000, "检查数据表结构");
+  const decision = classifyInstall(MANIFEST, PROFILE, current);
+  const blocked = decision.state === "blocked_upgrade";
+  // Do not resolve privileges from broken membership fields.
+  if (decision.state === "new" || decision.state === "schema_partial" ||
+      (blocked && [...decision.core, ...decision.conflicts].some((c) => c.table === "成员"))) {
+    showSetup(base, decision);
+    return false;
   }
-  const p = createBaseSdkPort(bitable.base, { callTimeoutMs: 8000, onStep: ({ what, ok }) => { if (ok) $("#dataTag").textContent = `连接中：${what} ✓`; } });
-  const s = await p.loadSchema();
+  const p = createBaseSdkPort(base, { callTimeoutMs: 8000, onStep: ({ what, ok }) => { if (ok) $("#dataTag").textContent = `连接中：${what} ✓`; } });
+  let s;
+  try {
+    s = await p.loadSchema();
+    const userId = await withTimeout(bitable.bridge.getUserId(), 8000, "读取当前用户 getUserId");
+    if (!userId) throw new Error(reasonMessage("no_user"));
+    baseActor = await p.resolveActor(userId);
+  } catch (error) {
+    if (!blocked) throw error;
+    showSetup(base, decision);
+    return false;
+  }
+  if (blocked) {
+    await persistBlockedUpgrade(base, MANIFEST, current, baseActor);
+    if (decision.core.length || decision.conflicts.some((c) => isCoreField(MANIFEST, c.table, c.field))) {
+      showSetup(base, decision);
+      return false;
+    }
+    baseActor.readOnly = true;
+  }
+  projectFeatures = projectFeaturesForPlan(decision.extra, decision.conflicts);
+  seriesAvailable = !decision.extra.some((s) => s.table === "重复系列" || s.table === "时间安排");
   goalUpdatesAvailable = s.goals.fields.has("last_operation_key");
   TZ = p.timezone;
   today = wallParts(Date.now(), TZ).date;
   viewMonday = weekDays(today)[0];
-  const userId = await withTimeout(bitable.bridge.getUserId(), 8000, "读取当前用户 getUserId");
-  if (!userId) throw new Error(reasonMessage("no_user"));
-  baseActor = await p.resolveActor(userId);
-  if (decision.upgrade && uiCapabilities(baseActor).canWrite) showUpgrade(bitable.base, decision.extraSteps);
+  if (blocked || (decision.state === "upgrade_available" && uiCapabilities(baseActor).canWrite)) showUpgrade(base, decision);
   port = p;
   let timer = null;
   for (const [table, ...affected] of [
@@ -875,43 +896,74 @@ async function connectBase() {
   $("#dataTag").textContent = `当前多维表格 · ${baseActor.label}`;
   // Technical note for admins/debugging only, not shown to everyday users.
   $("#dataTag").title = "写入保证：无原子创建／无条件更新（去重收敛＋写后读回）";
-  if (uiCapabilities(baseActor).notJoined) await showJoin(p);
+  if (!blocked && uiCapabilities(baseActor).notJoined) await showJoin(p);
   return true;
 }
 
-function showSetup(base, plan) {
-  $("#dataTag").textContent = "当前多维表格 · 需要初始化";
+function offerRecheck(button) {
+  $("#setupRun").disabled = $("#upgradeRun").disabled = true;
+  button.hidden = false;
+  button.onclick = () => location.reload();
+}
+
+function showSetup(base, { state, core, extra, reasons }) {
+  const blocked = state === "blocked_upgrade";
+  $("#dataTag").textContent = blocked ? "当前多维表格 · 升级暂停" : "当前多维表格 · 需要初始化";
   $(".layout").hidden = true;
+  $(".weekControls").hidden = true;
   $(".log").hidden = true;
   $("#setup").hidden = false;
-  const tables = plan.steps.filter((x) => x.op === "create_table").map((x) => x.table);
-  const fields = plan.steps.filter((x) => x.op === "create_field").length;
-  $("#setupDetail").textContent = plan.conflicts.length
-    ? `已有字段类型不符，不能自动处理：${plan.conflicts.map((c) => `${c.table}.${c.field}`).join("、")}。请联系管理员核对后刷新。`
-    : `将新建 ${tables.length} 张表${tables.length ? `（${tables.join("、")}）` : ""}，补 ${fields} 个字段。`;
-  $("#setupRun").disabled = plan.conflicts.length > 0;
+  if (blocked) {
+    $("#setupTitle").textContent = "请先修复数据表";
+    $("#setupHelp").textContent = "升级已暂停。请管理员核对以下字段，保留原有数据。";
+    $("#setupDetail").textContent = reasons.join("\n");
+    $("#setupRun").textContent = "升级已暂停";
+    offerRecheck($("#setupRefresh"));
+    return;
+  }
+  const steps = [...core, ...extra];
+  const tables = steps.filter((x) => x.op === "create_table").map((x) => x.table);
+  const fields = steps.filter((x) => x.op === "create_field").length;
+  if (state === "schema_partial") {
+    $("#setupTitle").textContent = "继续初始化工作台";
+    $("#setupRun").textContent = "继续初始化";
+  }
+  $("#setupDetail").textContent = steps.length
+    ? `将新建 ${tables.length} 张表${tables.length ? `（${tables.join("、")}）` : ""}，补 ${fields} 个字段。`
+    : "数据表已建好，请继续完成实例设置。";
   bindSetup(base, $("#setupRun"), $("#setupStatus"));
 }
 
-function showUpgrade(base, steps) {
-  const tables = steps.filter((s) => s.op === "create_table").map((s) => s.table);
-  const changes = tables.length ? `新增${tables.join("、")}等表并补齐字段` : "补齐缺少的字段";
-  $("#upgradeDetail").textContent = `数据表可升级：将${changes}。已有数据不会被改动。`;
+function showUpgrade(base, { state, extra, reasons }) {
   $("#upgrade").hidden = false;
+  if (state === "blocked_upgrade") {
+    $("#upgradeDetail").textContent = ["升级已暂停，工作台只读。请管理员核对以下字段。", ...reasons].join("\n");
+    offerRecheck($("#upgradeRefresh"));
+    return;
+  }
+  const tables = extra.filter((s) => s.op === "create_table").map((s) => s.table);
+  const changes = tables.length ? `新增${tables.join("、")}等表并补齐字段` : extra.length ? "补齐缺少的字段" : "更新实例设置";
+  $("#upgradeDetail").textContent = `将${changes}。已有业务数据会保留。`;
   bindSetup(base, $("#upgradeRun"), $("#upgradeStatus"));
 }
 
 function bindSetup(base, button, status) {
   button.onclick = async () => {
+    if (button.disabled) return;
     button.disabled = true;
     status.textContent = "正在检查数据表…";
     try {
       const after = await applyBaseSetup(base, MANIFEST, { profile: PROFILE, onStep: ({ done, total, label }) => { status.textContent = `${done}/${total} ${label}`; } });
-      if (after.conflicts.length) throw new Error("存在字段冲突，请联系管理员");
       if (after.steps.length) throw new Error(`还有 ${after.steps.length} 步未完成`);
       status.textContent = "已完成，正在打开工作台…";
       location.reload();
-    } catch {
+    } catch (error) {
+      // Another editor may have changed the schema since this page opened.
+      if (Array.isArray(error?.conflicts) && error.conflicts.length) {
+        status.textContent = error.conflicts.map(conflictReason).join("\n");
+        location.reload();
+        return;
+      }
       status.textContent = "创建失败，请检查数据表和管理权限。已创建的部分会保留，再点一次会接着创建。";
       button.disabled = false;
     }
@@ -953,6 +1005,7 @@ async function init() {
       // Two clicks instead of confirm(): modal dialogs may be blocked in the host iframe.
       let armed = false;
       $("#selftest").onclick = () => {
+        if (!uiCapabilities(baseActor).canUseDiagnostics) return;
         if (armed) { location.href = "./selftest.html"; return; }
         armed = true;
         $("#selftest").textContent = "会新建 1 条测试记录并标为已取消；只在测试 Base 用。再点一次开始";
@@ -1017,7 +1070,7 @@ async function init() {
     try { localStorage.removeItem(STORE_KEY); location.reload(); }
     catch { useTemporaryStore("本地数据重置失败"); }
   };
-  $("#otherTab").onclick = async () => {
+  if (MODE === "local") $("#otherTab").onclick = async () => {
     const [first] = (await port.listTimeBlocks()).filter((b) => b.state !== "cancelled").sort((a, b) => a.startMs - b.startMs);
     if (!first) return;
     await port.updateTimeBlockIfRevision(newKey("othertab"), first.id, first.revision, { title: `${first.title}（他处已改）` });
