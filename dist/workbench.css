@@ -11,7 +11,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; }
-button, select, input { font: inherit; color: inherit; }
+button, select, input, textarea { font: inherit; color: inherit; }
 button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .bar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -91,7 +91,7 @@ button:disabled { cursor: default; opacity: .6; }
 dialog { width: min(352px, calc(100vw - 24px)); border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); overflow-wrap: anywhere; }
 dialog h3 { margin: 0 0 12px; font-size: 16px; }
 dialog label:not([hidden]) { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); align-items: center; margin: 8px 0; }
-dialog input, dialog select { min-width: 0; width: 100%; min-height: 38px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
+dialog input, dialog select, dialog textarea { min-width: 0; width: 100%; min-height: 38px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
 dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 8px 0 0; padding: 0; }
 dialog button[value="ok"] { background: var(--accent-soft); border-color: var(--accent); color: var(--block-ink); font-weight: 600; }
 .formError { color: var(--bad); min-height: 1em; font-size: 12px; }
@@ -149,6 +149,29 @@ dialog button, .popover button { min-height: 38px; }
 .projectCenter :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .notice, .log li { overflow-wrap: anywhere; }
 
+/* Reviews share the project center's scroll area and modal controls. */
+.reviewSections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; font-variant-numeric: tabular-nums; }
+.reviewSections section { padding: 12px 16px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.reviewSections h2 { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.reviewCount { padding: 2px 6px; font-size: 12px; background: var(--accent-soft); color: var(--block-ink); border-radius: 4px; }
+.reviewSections ul, .reviewSections ol { padding: 0; margin: 0; list-style: none; }
+.reviewSections li { padding: 10px 0; }
+.reviewSections li + li { border-top: 1px solid var(--line); }
+.reviewQueue li, .projectReview { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.projectReview { padding: 8px 0; margin-bottom: 8px; border-top: 1px solid var(--line); font-size: 13px; }
+.recordReview { flex: none; color: var(--block-ink); border-color: var(--accent); font-weight: 600; }
+.reviewDue .recordReview { background: var(--accent-soft); }
+.reviewDate, .reviewMeta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); }
+.reviewDate { margin-top: 4px; }
+.reviewDate .overdue { color: var(--bad); font-weight: 600; }
+.reviewMeta strong { color: var(--ink); }
+.reviewConclusion { margin: 6px 0 0; white-space: pre-wrap; line-height: 1.5; }
+.reviewForm .conclusionLabel:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.reviewForm textarea { resize: vertical; line-height: 1.5; }
+@media (prefers-color-scheme: dark) {
+  .reviewDate .overdue { color: #ff9785; }
+}
+
 /* Narrow widths (the Base sidebar is ~400-700px): calendar first, goals below,
    both on screen at once so a goal can still be dragged up into the calendar. */
 @media (max-width: 860px) {
@@ -170,10 +193,10 @@ dialog button, .popover button { min-height: 38px; }
   .log ol { max-height: 3.4em; }
 }
 @media (max-width: 560px) {
-  dialog input, dialog select { font-size: 16px; }
+  dialog input, dialog select, dialog textarea { font-size: 16px; }
   dialog button, .popover button, .goal button { min-height: 40px; }
   .popover { flex-wrap: wrap; }
-  .projectCard { padding: 12px 12px 4px; }
+  .projectCard, .reviewSections section { padding: 12px 12px 4px; }
   .projectMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 8px; }
   .projectMetrics dd { font-size: 13px; }
   #newProject { grid-template-columns: minmax(0, 1fr) auto; }

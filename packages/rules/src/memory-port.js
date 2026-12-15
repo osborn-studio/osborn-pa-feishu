@@ -9,12 +9,12 @@
 // a stale tab gets a conflict instead of overwriting newer data.
 
 import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "./commands.js";
-import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "./project.js";
+import { projectRecord, reviewRecord, stakeholderRecord, uniqueByBusinessId } from "./project.js";
 import { findSeries, seriesRecord, uniqueSeries } from "./series-record.js";
 import { DEFAULT_TIMEZONE, toLocalDate } from "./time.js";
 
 export function createMemoryPort(seed = {}, options = {}) {
-  let goals, goalOperations, projects, stakeholders, projectKeys, seriesRows, blocks, operations, seq;
+  let goals, goalOperations, projects, stakeholders, reviews, projectKeys, seriesRows, blocks, operations, seq;
   const load = (s) => {
     goals = new Map((s.goals || []).map((g) => [g.id, {
       revision: 1, ...g, lastShiftDate: toLocalDate(g.lastShiftDate, options.tz),
@@ -22,6 +22,7 @@ export function createMemoryPort(seed = {}, options = {}) {
     goalOperations = new Map(s.goalOperations || []); // operationKey -> goalId
     projects = new Map((s.projects || []).map((p) => [p.id, projectRecord(p, options.tz)]));
     stakeholders = new Map((s.stakeholders || []).map((s) => [s.id, stakeholderRecord(s, options.tz)]));
+    reviews = new Map((s.reviews || []).map((r) => [r.id, reviewRecord(r, options.tz)]));
     projectKeys = new Map(s.projectKeys || []); // projectId -> last update key
     seriesRows = new Map((s.series || []).map((r) => [r.id, seriesRecord(r)]));
     blocks = new Map((s.timeBlocks || []).map((b) => [b.id, { revision: 1, ...b }]));
@@ -50,6 +51,7 @@ export function createMemoryPort(seed = {}, options = {}) {
     return {
       projects: [...projects.values()].map(clone),
       stakeholders: [...stakeholders.values()].map(clone),
+      reviews: [...reviews.values()].map(clone),
       projectKeys: [...projectKeys.entries()],
       goals: [...goals.values()].map(clone),
       goalOperations: [...goalOperations.entries()],
@@ -76,7 +78,7 @@ export function createMemoryPort(seed = {}, options = {}) {
     const record = normalize({ ...row, id, businessId, revision: 1 }, options.tz);
     records.set(id, record);
     save();
-    log.push({ op: kind === "project" ? "createProject" : "createStakeholder", operationKey, id });
+    log.push({ op: `create${kind[0].toUpperCase()}${kind.slice(1)}`, operationKey, id });
     return maybeLoseResponse({ created: true, [kind]: clone(record) });
   }
 
@@ -86,6 +88,13 @@ export function createMemoryPort(seed = {}, options = {}) {
     async getProject(id) { refresh(); return clone(projects.get(id)); },
     async listProjects() { refresh(); return uniqueByBusinessId([...projects.values()]).map(clone); },
     async listStakeholders() { refresh(); return uniqueByBusinessId([...stakeholders.values()]).map(clone); },
+    async listReviews() { refresh(); return uniqueByBusinessId([...reviews.values()]).map(clone); },
+    reviewerLabel(userId) { return options.reviewerLabels?.get(userId); },
+    async createReviewOnce(operationKey, row) {
+      maybeFailBeforeCommit();
+      refresh();
+      return createOnce("review", reviews, reviewRecord, operationKey, `r:${operationKey}`, row);
+    },
     async createProjectOnce(operationKey, row) {
       maybeFailBeforeCommit();
       refresh();
@@ -154,6 +163,8 @@ export function createMemoryPort(seed = {}, options = {}) {
       if (goalId) return { goal: clone(goals.get(goalId)) };
       const series = uniqueSeries(seriesRows.values()).find((s) => s.operationKey === operationKey || s.lastOperationKey === operationKey);
       if (series) return { series: clone(series) };
+      const review = uniqueByBusinessId([...reviews.values()]).find((r) => r.businessId === `r:${operationKey}`);
+      if (review) return { review: clone(review) };
       const project = uniqueByBusinessId([...projects.values()]).find((p) => p.businessId === `p:${operationKey}` || projectKeys.get(p.id) === operationKey);
       if (project) return { project: clone(project) };
       const stakeholder = uniqueByBusinessId([...stakeholders.values()]).find((s) => s.businessId === `s:${operationKey}`);

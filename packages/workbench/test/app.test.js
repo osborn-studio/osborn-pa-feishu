@@ -495,3 +495,126 @@ test("local recurring schedules survive reload, keep busy blocks private and lea
   assert.doesNotMatch(grid.textContent, /↻/);
   assert.match(grid.textContent, /忙碌/);
 });
+
+test("review tab handles F0, and opens the project center from an empty F1 instance", async () => {
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { profile: "F0" });
+  await createBaseSdkPort(base).addMemberOnce("viewer", "member");
+  const old = await openPage(base, "reviews-old");
+  old.buttons[2].click();
+  await settled();
+  assert.equal(old.nodes["#reviews"].hidden, false);
+  assert.match(old.nodes["#reviewList"].textContent, /升级数据表/);
+  assert.equal(button(old.nodes["#reviewList"], "记录复盘"), undefined);
+  await applyBaseSetup(base, MANIFEST);
+  const { nodes, buttons } = await openPage(base, "reviews-empty");
+  buttons[2].click();
+  await settled();
+  assert.equal(buttons[2]["aria-pressed"], "true");
+  assert.equal(nodes[".weekControls"].hidden, true);
+  button(nodes["#reviewList"], "打开项目中心").click();
+  await settled();
+  assert.equal(nodes["#projects"].hidden, false);
+  assert.equal(buttons[1]["aria-pressed"], "true");
+});
+
+test("reviews and project details share a dialog, preserve a conflicting edit and immediately refresh scores in Base", async (t) => {
+  const now = Date.parse("2026-11-02T03:00:00Z");
+  t.mock.method(Date, "now", () => now); // Nov 1 in the instance
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { timezone: "America/Los_Angeles" });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { recordId } = await port.addMemberOnce("other", "member");
+  const { members } = await port.loadSchema();
+  await members.table.setRecord(recordId, { fields: { [members.fields.get("display_label").id]: [{ text: "同事" }] } });
+  const { project } = await port.createProjectOnce("mine", {
+    title: "样例", ownerId: "viewer", nextReview: "2026-10-30", reviewCadenceDays: 5,
+  });
+  await port.createReviewOnce("old", {
+    projectId: project.id, conclusion: "第一轮", reviewerId: "other", reviewedAt: now - 86400000, nextReview: "2026-10-30",
+  });
+  const { nodes, buttons } = await openPage(base, "reviews-full");
+  const list = nodes["#reviewList"];
+  const cards = nodes["#projectList"];
+  buttons[2].click();
+  await settled();
+  assert.match(list.textContent, /样例.*逾期 2 天.*同事.*第一轮/);
+  button(list, "记录复盘").click();
+  const dialog = nodes["#reviewDialog"];
+  assert.ok(dialog.open);
+  const form = dialog.querySelector("form");
+  assert.equal(form.querySelector("input").value, "2026-11-06");
+  form.querySelector("textarea").value = "<b>第二轮</b>\n继续回访";
+  await port.updateProjectIfRevision("other", project.id, 1, { urgencyManual: 71 });
+  await Promise.all([submitDialog(form), submitDialog(form)]);
+  assert.equal(dialog.open, false);
+  assert.equal(nodes["#log"].childElementCount, 1);
+  assert.match(nodes["#log"].textContent, /记录复盘.*已保存.*项目.*冲突/);
+  assert.match(list.querySelector(".reviewSoon").textContent, /样例.*2026-11-06/);
+  assert.match(list.querySelector(".reviewHistory").textContent, /2026-11-01.*样例.*我.*<b>第二轮<\/b>\n继续回访/);
+  assert.equal((await port.listReviews()).length, 2);
+  assert.equal((await port.getProject(project.id)).nextReview, "2026-10-30");
+  buttons[1].click();
+  await settled();
+  assert.match(cards.textContent, /下次复盘 2026-11-06.*复盘逾期压力0.*手动紧急度 71.*上次复盘.*2026-11-01.*<b>第二轮<\/b>/);
+  assert.doesNotMatch(cards.textContent, /继续回访/);
+  button(cards, "记录复盘").click();
+  const next = dialog.querySelector("form");
+  next.querySelector("textarea").value = "第三轮";
+  next.querySelector("input").value = "2026-11-20";
+  await submitDialog(next);
+  assert.equal((await port.getProject(project.id)).nextReview, "2026-11-20");
+  assert.equal((await port.getProject(project.id)).revision, 3);
+  assert.match(nodes["#log"].textContent, /记录复盘.*已保存/);
+});
+
+test("local preview resolves reviewer labels and clears review content when switching identities", async () => {
+  const { nodes, buttons } = await openPage(null, "reviews-local");
+  buttons[2].click();
+  await settled();
+  const list = nodes["#reviewList"];
+  assert.match(list.textContent, /待复盘.*新品试点.*逾期 2 天.*记录复盘/);
+  assert.match(list.querySelector(".reviewHistory").textContent, /林晓（成员）/);
+  nodes["#actor"].value = "guest";
+  nodes["#actor"].onchange();
+  await settled();
+  assert.doesNotMatch(list.textContent, /新品试点|林晓|记录复盘/);
+  assert.match(list.textContent, /项目中心/);
+});
+
+test("another viewer's review refreshes the open project score and queue without a project write", async (t) => {
+  const now = Date.parse("2026-11-02T03:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { project } = await port.createProjectOnce("mine", {
+    title: "样例", ownerId: "viewer", nextReview: "2026-10-30",
+  });
+  const { reviews } = await port.loadSchema();
+  let added;
+  reviews.table.onRecordAdd = (fn) => { added = fn; };
+  const { nodes, buttons } = await openPage(base, "reviews-events");
+  buttons[1].click();
+  await settled();
+  const list = nodes["#projectList"];
+  assert.match(list.textContent, /复盘逾期压力9/);
+  // Deliver each debounced SDK notification on the next turn.
+  t.mock.method(globalThis, "setTimeout", (fn) => setImmediate(fn));
+  const row = { projectId: project.id, conclusion: "已跟进", reviewerId: "other", reviewedAt: now, nextReview: "2026-11-06" };
+  await port.createReviewOnce("remote", row);
+  added();
+  await settled();
+  assert.match(list.textContent, /复盘逾期压力0.*已跟进/);
+  buttons[2].click();
+  await settled();
+  const queue = nodes["#reviewList"];
+  assert.match(queue.querySelector(".reviewSoon").textContent, /样例/);
+  await port.createReviewOnce("remote2", { ...row, reviewedAt: now + 1000, nextReview: "2026-11-20" });
+  added();
+  await settled();
+  assert.doesNotMatch(queue.querySelector(".reviewSoon").textContent, /样例/);
+  assert.equal((await port.getProject(project.id)).revision, 1);
+});

@@ -1,4 +1,4 @@
-import { canReadProject, canEditProject } from "../../rules/src/policy.js";
+import { createProjectReview, visibleReviewProjects } from "./review-view.js";
 import { scoreProject, compareProjects, deriveTier, TIERS } from "../../rules/src/priority.js";
 
 const QUADRANT = {
@@ -9,15 +9,15 @@ const ATTENTION = { active: "推进中", watch: "关注", parked: "搁置", arch
 const SENTIMENT = { supportive: "支持", neutral: "中立", blocked: "受阻" };
 const label = (labels, key) => Object.hasOwn(labels, key) ? labels[key] : "未设置";
 
-export function rankProjects(projects, stakeholders, actor, now, tz) {
+export function rankProjects(projects, stakeholders, actor, now, tz, reviews = []) {
   const groups = new Map();
   for (const s of stakeholders) {
     if (!groups.has(s.projectId)) groups.set(s.projectId, []);
     groups.get(s.projectId).push(s);
   }
-  return projects.filter((p) => canReadProject(actor, p)).map((project) => {
+  return visibleReviewProjects(projects, reviews, actor).map((project) => {
     const p = { ...project, stakeholders: groups.get(project.id) || [] };
-    return { ...p, ...scoreProject(p, now, tz), editable: canEditProject(actor, p) };
+    return { ...p, ...scoreProject(p, now, tz) };
   }).sort(compareProjects);
 }
 
@@ -120,7 +120,8 @@ function pinForm(document, p, onAction) {
   return finish(() => reason.value.trim() && (quadrant.value || tier.value));
 }
 
-export function createProjectCard(document, p, { onAction, stakeholdersAvailable = true, canAddStakeholders = true, updatesAvailable = true } = {}) {
+export function createProjectCard(document, p, options = {}) {
+  const { onAction, stakeholdersAvailable = true, canAddStakeholders = true, updatesAvailable = true } = options;
   const node = (tag, cls, text) => element(document, tag, cls, text);
   const card = node("article", "projectCard");
   card.dataset.projectId = p.id;
@@ -154,6 +155,7 @@ export function createProjectCard(document, p, { onAction, stakeholdersAvailable
   details.append(node("p", "", `重要性 ${p.importance} · 手动紧急度 ${p.urgency}`));
   if (p.importanceReason) details.append(node("p", "hint", `重要性理由：${p.importanceReason}`));
   if (p.urgencyReason) details.append(node("p", "hint", `紧急度理由：${p.urgencyReason}`));
+  details.append(createProjectReview(document, p, options));
   if (!stakeholdersAvailable) {
     details.append(node("p", "hint", "请在上方升级数据表，启用相关人。"));
   } else {

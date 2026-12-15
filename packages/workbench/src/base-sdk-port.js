@@ -18,10 +18,10 @@
 
 import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "../../rules/src/commands.js";
 import { DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
-import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
+import { projectRecord, reviewRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
 import { findSeries, seriesRecord, uniqueSeries } from "../../rules/src/series-record.js";
 
-export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排", stakeholders: "相关人", series: "重复系列" };
+export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排", stakeholders: "相关人", reviews: "复盘", series: "重复系列" };
 export const CAPABILITIES = Object.freeze({ atomicCreate: false, conditionalUpdate: false });
 
 // ---- cell codec (pure) ----
@@ -113,7 +113,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     const out = {};
     for (const [key, name] of Object.entries(TABLES)) {
       const meta = list.find((t) => t.name === name);
-      if (!meta && (key === "stakeholders" || key === "series")) continue; // F0
+      if (!meta && ["stakeholders", "reviews", "series"].includes(key)) continue; // F0
       if (!meta) throw new Error(`Base 中缺少数据表：${name}（现有：${list.map((t) => t.name).join("、")}）`);
       const table = await step(`打开表 ${name} getTableById`, () => base.getTableById(meta.id));
       const metas = await step(`读取字段 ${name} getFieldMetaList`, () => table.getFieldMetaList());
@@ -242,6 +242,23 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
   async function listStakeholders() {
     if (!(await loadSchema()).stakeholders) return [];
     return uniqueByBusinessId((await scan("stakeholders")).map(toStakeholder));
+  }
+  // Resolve display names from already-read cells, without a lookup per review.
+  const memberLabels = new Map();
+  const reviewerNames = new Map();
+  async function listReviews() {
+    if (!(await loadSchema()).reviews) return [];
+    const rows = await scan("reviews");
+    reviewerNames.clear();
+    return uniqueByBusinessId(rows.map(({ recordId, cells: c }) => {
+      const reviewer = readUsers(c.reviewer)[0];
+      if (reviewer?.name) reviewerNames.set(reviewer.id, reviewer.name);
+      return reviewRecord({
+        id: recordId, businessId: readText(c.business_id), projectId: readLinkIds(c.project)[0],
+        conclusion: readText(c.conclusion), reviewedAt: readTimestamp(c.reviewed_at),
+        reviewerId: reviewer?.id, nextReview: readTimestamp(c.next_review),
+      }, tz);
+    }));
   }
   const toSeries = ({ recordId, cells: c }) => seriesRecord({
     id: recordId, seriesId: readText(c.series_id), generation: readNumber(c.generation),
@@ -382,6 +399,11 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
      */
     async resolveActor(userId) {
       const members = await scan("members");
+      memberLabels.clear();
+      for (const { cells } of members) {
+        const account = readUsers(cells.account)[0];
+        if (account) memberLabels.set(account.id, readText(cells.display_label) || account.name);
+      }
       const row = members.find((m) => readUsers(m.cells.account).some((u) => u.id === userId));
       if (!row) return { userId, role: "guest", label: "未加入（只读）", registered: false, canJoin: true };
       if (row.cells.active === false) return { userId, role: "guest", label: "成员已停用（只读）", registered: false, canJoin: false };
@@ -400,6 +422,15 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     async getProject(id) { return (await scan("projects")).map(toProject).find((p) => p.id === id); },
     listProjects,
     listStakeholders,
+    listReviews,
+    reviewerLabel(userId) { return memberLabels.get(userId) || reviewerNames.get(userId); },
+    async createReviewOnce(operationKey, row) {
+      return createOnce("reviews", "review", listReviews, `r:${operationKey}`, () => ({
+        conclusion: writeText(row.conclusion), project: writeLink(schema.projects.id, [row.projectId]),
+        reviewed_at: row.reviewedAt, reviewer: row.reviewerId ? [{ id: row.reviewerId }] : null,
+        next_review: writeDate(row.nextReview),
+      }));
+    },
     async createProjectOnce(operationKey, row) {
       return createOnce("projects", "project", listProjects, `p:${operationKey}`, () => ({
         ...projectValues(projectRecord(row, tz)), owner: [{ id: row.ownerId }], revision: 1,
@@ -446,6 +477,8 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       if (goal) return { goal: toGoal(goal) };
       const series = (await listSeries()).find((s) => s.operationKey === operationKey || s.lastOperationKey === operationKey);
       if (series) return { series };
+      const review = (await listReviews()).find((r) => r.businessId === `r:${operationKey}`);
+      if (review) return { review };
       const projects = await scan("projects");
       const update = projects.find((r) => readText(r.cells.last_operation_key) === operationKey);
       if (update) return { project: toProject(update) };

@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "product": "osborn-pa-feishu",
   "productVersion": "0.1.0",
-  "schemaVersion": "0.2.2",
+  "schemaVersion": "0.3.0",
   "ruleVersions": ["project-priority@1", "goal-priority@1", "period-shift@1", "recurrence@1", "commands@1", "access-policy@1"],
   "fixtureVersions": ["scoring-golden@1"],
   "status": "logical-draft",
@@ -21,7 +21,7 @@
       ],
       "seed": [
         { "key": "instance_id", "value": "<generated at install>" },
-        { "key": "schema_version", "value": "0.2.2" },
+        { "key": "schema_version", "value": "0.3.0" },
         { "key": "timezone", "value": "Asia/Shanghai" },
         { "key": "install_state", "value": "new" },
         { "key": "notifications_enabled", "value": "false" },
@@ -136,6 +136,7 @@
       "logical": "reviews", "label": "复盘", "profile": "F1",
       "fields": [
         { "logical": "conclusion", "type": "text", "primary": true },
+        { "logical": "business_id", "type": "text", "required": true, "system": true },
         { "logical": "project", "type": "link", "target": "projects", "multiple": false, "required": true },
         { "logical": "reviewed_at", "type": "datetime", "required": true },
         { "logical": "reviewer", "type": "user", "multiple": false },

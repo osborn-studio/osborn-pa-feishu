@@ -139,3 +139,21 @@ test("join: a deactivated member cannot rejoin", async () => {
   assert.equal(again.canJoin, false);
   assert.equal((await joinWorkspace(port, again)).reason, "member_inactive");
 });
+
+test("F1 review upgrade adds only the business key and preserves every legacy row", async () => {
+  const old = structuredClone(MANIFEST);
+  const reviews = old.tables.find((t) => t.logical === "reviews");
+  reviews.fields = reviews.fields.filter((f) => f.logical !== "business_id");
+  const { base, tables } = emptyBase();
+  await applyBaseSetup(base, old);
+  const table = tables.find((t) => t.name === "复盘");
+  for (const text of ["上次", "这次"]) await table.addRecord({ fields: { [table.metas[0].id]: [{ text }] } });
+  const before = structuredClone(table.records);
+  const plan = classifySetupPlan(MANIFEST, await planBaseSetup(base, MANIFEST));
+  assert.equal(plan.upgrade, true);
+  assert.deepEqual(plan.extraSteps, [{ op: "create_field", table: "复盘", field: { name: "business_id", type: "text" } }]);
+  assert.equal((await createBaseSdkPort(base).listReviews()).length, 2);
+  assert.equal((await applyBaseSetup(base, MANIFEST)).steps.length, 0);
+  assert.deepEqual(table.records, before);
+  assert.deepEqual((await createBaseSdkPort(base).listReviews()).map((r) => r.conclusion), ["上次", "这次"]);
+});

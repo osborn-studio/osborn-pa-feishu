@@ -10,7 +10,7 @@
 //                  local store if the SDK is unavailable.
 
 import { createMemoryPort } from "../../rules/src/memory-port.js";
-import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, updateGoalPriority, joinWorkspace, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, updateGoalPriority, joinWorkspace, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder, recordReview } from "../../rules/src/commands.js";
 import { canReadGoal, canScheduleGoal, canCreateProject, redactBlockForViewer } from "../../rules/src/policy.js";
 import { scoreGoal, compareGoals } from "../../rules/src/priority.js";
 import { BUCKETS, MAX_CATCH_UP_DAYS } from "../../rules/src/period-shift.js";
@@ -21,6 +21,7 @@ import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } f
 import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-card.js";
 import { createQuadrantMatrix, appendPriorityControl } from "./quadrant.js";
 import { createProjectCard, rankProjects } from "./project-card.js";
+import { createReviewForm, createReviewView } from "./review-view.js";
 import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
 import { planBaseSetup, applyBaseSetup, classifySetupPlan, projectFeaturesForPlan, PROFILE } from "./base-setup.js";
@@ -38,7 +39,7 @@ let actorKey = "alice";
 let goalView = "board";
 let goalUpdatesAvailable = true;
 let seriesAvailable = true;
-const views = { workbench: renderWorkbench, projects: renderProjects };
+const views = { workbench: renderWorkbench, projects: renderProjects, reviews: renderReviews };
 let currentView = "workbench";
 let renderVersion = 0;
 let projectFeatures = projectFeaturesForPlan([]);
@@ -50,7 +51,8 @@ function localPort() {
     load() { try { return upgradePreview(JSON.parse(localStorage.getItem(STORE_KEY) || "null"), seed); } catch { return null; } },
     save(s) { try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch { /* storage unavailable */ } },
   };
-  return createMemoryPort(seed, { store, tz: TZ, faults: { latencyMs: 250 } });
+  const reviewerLabels = new Map(Object.values(ACTORS).map((a) => [a.userId, a.label]));
+  return createMemoryPort(seed, { store, tz: TZ, reviewerLabels, faults: { latencyMs: 250 } });
 }
 // Inside the table-view extension there is no query string: always Base mode.
 const MODE = embeddedBitable() || new URLSearchParams(location.search).get("data") === "base" ? "base" : "local";
@@ -518,6 +520,7 @@ const projectActions = {
 };
 
 const cardErrors = {
+  invalid_conclusion: "请填写 1 到 2000 字的复盘结论",
   invalid_series: "请检查标题、日期和时长，结束时间要晚于开始时间", block_done: "安排已完成", block_cancelled: "安排已取消",
   invalid_priority: "请填写 0 到 100 的整数", goal_not_found_or_archived: "目标不存在或已归档",
   forbidden: "没有操作权限", project_not_found: "项目不存在", empty_title: "请填写项目名称",
@@ -541,6 +544,8 @@ function runCardAction(label, command, input, viewerId) {
     if (actor().userId !== viewerId) return { status: "rejected", operationKey, reason: "身份已切换" };
     try {
       const r = await command(port, actor(), input);
+      if (r.reason === "project_conflict") return { ...r, reason: "项目版本冲突，未覆盖项目日期" };
+      if (r.reason === "project_update_unconfirmed") return { ...r, reason: "项目日期更新未确认，请刷新查看" };
       if (r.conflicts?.length) return { ...r, reason: `${r.conflicts.length} 个例外与重复规则冲突，请先核对` };
       if (r.failed) return { ...r, reason: "部分安排未生成，请刷新补齐" };
       if (r.created) return { ...r, reason: `生成 ${r.created} 个安排` };
@@ -577,11 +582,12 @@ async function renderProjects(version) {
   hint.hidden = projectFeatures.stakeholdersAvailable;
   hint.textContent = "本次评分未计入相关人热度。请在上方升级数据表。";
   if (!list.childElementCount) list.textContent = "正在读取项目…";
-  const [projects, people] = await Promise.all([
+  const [projects, people, reviews] = await Promise.all([
     port.listProjects(), projectFeatures.stakeholdersAvailable ? port.listStakeholders() : [],
+    projectFeatures.reviewsAvailable ? port.listReviews() : [],
   ]);
   if (version !== renderVersion) return;
-  const ranked = rankProjects(projects, people, viewer, Date.now(), TZ);
+  const ranked = rankProjects(projects, people, viewer, Date.now(), TZ, reviews);
   if (!ranked.length) {
     list.textContent = canCreate ? "还没有项目。在上方输入名称，点击“新建项目”。" : "还没有项目。请联系管理员确认查看权限。";
     return;
@@ -589,12 +595,43 @@ async function renderProjects(version) {
   const expanded = new Set([...list.querySelectorAll(".projectDetails[open]")].map((el) => el.parentElement.dataset.projectId));
   const cards = ranked.map((p) => {
     const card = createProjectCard(document, p, {
-      ...projectFeatures, onAction: (action, values) => runProjectAction(action, values, p),
+      ...projectFeatures, tz: TZ, onRecord: openReview, onAction: (action, values) => runProjectAction(action, values, p),
     });
     if (expanded.has(p.id)) card.querySelector(".projectDetails").open = true;
     return card;
   });
   list.replaceChildren(...cards);
+}
+
+function openReview(project) {
+  const dialog = $("#reviewDialog");
+  const operationKey = newKey("review");
+  const viewerId = actor().userId;
+  const form = createReviewForm(document, project, {
+    today: wallParts(Date.now(), TZ).date,
+    onClose: () => dialog.close(),
+    onSave: (values) => runCardAction(`记录复盘「${project.title}」`, recordReview, {
+      ...values, operationKey, projectId: project.id, expectedRevision: project.revision, now: Date.now(),
+    }, viewerId),
+  });
+  dialog.replaceChildren(form);
+  dialog.oncancel = (event) => { if (form.querySelector("button").disabled) event.preventDefault(); };
+  dialog.showModal();
+  form.querySelector("textarea").focus();
+}
+
+async function renderReviews(version) {
+  const list = $("#reviewList");
+  const viewer = actor();
+  if (!list.childElementCount) list.textContent = "正在读取复盘…";
+  const [projects, reviews] = projectFeatures.reviewsAvailable
+    ? await Promise.all([port.listProjects(), port.listReviews()]) : [[], []];
+  if (version !== renderVersion) return;
+  list.replaceChildren(createReviewView(document, {
+    ...projectFeatures, projects, reviews, viewer, tz: TZ, today: wallParts(Date.now(), TZ).date,
+    reviewerLabel: (id) => port.reviewerLabel(id) || (id === viewer.userId ? viewer.label : undefined),
+    onRecord: openReview, onProjects: () => switchView("projects"),
+  }));
 }
 
 async function render() {
@@ -604,7 +641,7 @@ async function render() {
     await views[currentView](version);
   } catch {
     if (version !== renderVersion) return;
-    const list = currentView === "projects" ? $("#projectList") : $("#goalList");
+    const list = $({ workbench: "#goalList", projects: "#projectList", reviews: "#reviewList" }[currentView]);
     list.textContent = "读取失败，请检查数据表和权限。";
     const retry = document.createElement("button");
     retry.textContent = "重试";
@@ -613,21 +650,23 @@ async function render() {
   }
 }
 
+function switchView(next) {
+  if (next === currentView) return;
+  document.querySelector(".popover")?.remove();
+  $(`#${currentView}`).hidden = true;
+  currentView = next;
+  $(`#${currentView}`).hidden = false;
+  $(".weekControls").hidden = currentView !== "workbench";
+  for (const b of document.querySelectorAll(".views button")) {
+    b.setAttribute("aria-pressed", String(b.getAttribute("aria-controls") === next));
+  }
+  render();
+}
+
 function setupViews() {
-  const buttons = document.querySelectorAll(".views button");
-  for (const button of buttons) {
+  for (const button of document.querySelectorAll(".views button")) {
     button.disabled = false;
-    button.onclick = () => {
-      const next = button.getAttribute("aria-controls");
-      if (next === currentView) return;
-      document.querySelector(".popover")?.remove();
-      $(`#${currentView}`).hidden = true;
-      currentView = next;
-      $(`#${currentView}`).hidden = false;
-      $(".weekControls").hidden = currentView !== "workbench";
-      for (const b of buttons) b.setAttribute("aria-pressed", String(b === button));
-      render();
-    };
+    button.onclick = () => switchView(button.getAttribute("aria-controls"));
   }
 }
 
@@ -658,13 +697,16 @@ async function connectBase() {
   baseActor = await p.resolveActor(userId);
   port = p;
   let timer = null;
-  for (const [table, view] of [[s.timeBlocks, "workbench"], [s.goals, "workbench"], [s.projects, "projects"], [s.stakeholders, "projects"]]) {
+  for (const [table, ...affected] of [
+    [s.timeBlocks, "workbench"], [s.goals, "workbench"], [s.stakeholders, "projects"],
+    [s.projects, "projects", "reviews"], [s.reviews, "projects", "reviews"],
+  ]) {
     if (!table) continue;
     const t = table.table;
     const refresh = () => {
-      if (view !== currentView) return;
+      if (!affected.includes(currentView)) return;
       clearTimeout(timer);
-      timer = setTimeout(() => { if (view === currentView) render(); }, 300);
+      timer = setTimeout(() => { if (affected.includes(currentView)) render(); }, 300);
     };
     try { t.onRecordAdd(refresh); t.onRecordModify(refresh); t.onRecordDelete?.(refresh); } catch { /* events optional */ }
   }
@@ -779,6 +821,9 @@ async function init() {
       actorKey = sel.value;
       document.querySelector(".popover")?.remove();
       $("#projectList").replaceChildren();
+      $("#reviewList").replaceChildren();
+      if ($("#reviewDialog").open) $("#reviewDialog").close();
+      $("#reviewDialog").replaceChildren();
       $("#newProject").reset();
       $("#log").replaceChildren();
       render();

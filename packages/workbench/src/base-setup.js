@@ -25,13 +25,17 @@ export function classifySetupPlan(manifest, { steps, conflicts }) {
   return { blocking, upgrade: !blocking && extraSteps.length > 0, coreSteps, extraSteps };
 }
 
-// A pre-upgrade 相关人 table without business_id can still contribute heat.
+// Pre-upgrade rows without business_id can still contribute to scoring.
 export function projectFeaturesForPlan(extraSteps) {
   const missing = extraSteps.filter((s) => s.table === "相关人");
+  const reviews = extraSteps.filter((s) => s.table === "复盘");
+  const updatesAvailable = !extraSteps.some((s) => s.table === "项目" && s.field?.name === "last_operation_key");
   return {
     stakeholdersAvailable: missing.every((s) => s.field?.name === "business_id"),
     canAddStakeholders: !missing.length,
-    updatesAvailable: !extraSteps.some((s) => s.table === "项目" && s.field?.name === "last_operation_key"),
+    reviewsAvailable: reviews.every((s) => s.field?.name === "business_id"),
+    canRecordReviews: !reviews.length && updatesAvailable,
+    updatesAvailable,
   };
 }
 

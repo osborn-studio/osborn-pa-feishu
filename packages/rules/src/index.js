@@ -1,5 +1,6 @@
 export * from "./time.js";
 export * from "./priority.js";
+export { effectiveNextReview } from "./project.js";
 export * from "./period-shift.js";
 export * from "./period-shift-run.js";
 export * from "./recurrence.js";

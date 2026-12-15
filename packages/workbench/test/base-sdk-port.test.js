@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBaseSdkPort, canonicalByOperation, readText, readSelect } from "../src/base-sdk-port.js";
-import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal, updateGoalPriority, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal, updateGoalPriority, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder, recordReview } from "../../rules/src/commands.js";
 import { createMemoryPort } from "../../rules/src/memory-port.js";
 import { generateSeriesWindow } from "../../rules/src/series-run.js";
 import { MANIFEST } from "../../schema/manifest.js";
@@ -508,4 +508,75 @@ test("series and occurrence fields survive reloads in both ports, including revi
   const [block] = timeBlocks.table.records.values();
   assert.equal(block[timeBlocks.fields.get("series").id].tableId, series.id);
   assert.equal(block[timeBlocks.fields.get("recurrence_exception").id].text, "cancelled");
+});
+
+test("both ports round-trip reviews, preserve undated rows, deduplicate by key and reconcile on reload", async () => {
+  const { base } = emptyBase();
+  const tz = "America/Los_Angeles";
+  await applyBaseSetup(base, MANIFEST, { timezone: tz });
+  const sdk = createBaseSdkPort(base);
+  let saved;
+  const memory = () => createMemoryPort({}, {
+    store: { load: () => saved, save: (s) => { saved = s; } }, tz, reviewerLabels: new Map([["a", "甲"]]),
+  });
+  const row = {
+    projectId: "p", conclusion: "试点继续\n下周回访", reviewedAt: Date.parse("2026-11-01T06:59:00Z"),
+    reviewerId: "a", nextReview: "2026-11-02",
+  };
+  for (const port of [memory(), sdk]) {
+    const { created, review } = await port.createReviewOnce("one", row);
+    assert.equal(created, true);
+    assert.deepEqual(review, { ...row, id: review.id, businessId: "r:one" });
+    assert.deepEqual(await port.createReviewOnce("one", { ...row, conclusion: "忽略" }), { created: false, review });
+    const { review: second } = await port.createReviewOnce("two", { ...row, nextReview: null, reviewerId: null });
+    const again = port === sdk ? createBaseSdkPort(base) : memory();
+    assert.deepEqual(await again.listReviews(), [review, { ...second, nextReview: null, reviewerId: null }]);
+    assert.deepEqual((await reconcile(again, "one")).review, review);
+    if (port !== sdk) assert.equal(again.reviewerLabel("a"), "甲");
+    assert.equal(again.reviewerLabel("missing"), undefined);
+  }
+  const { reviews, projects } = await sdk.loadSchema();
+  const [cells] = reviews.table.records.values();
+  const field = (name) => reviews.fields.get(name).id;
+  assert.equal(readText(cells[field("business_id")]), "r:one");
+  assert.deepEqual(cells[field("project")].recordIds, ["p"]);
+  assert.equal(cells[field("project")].tableId, projects.id);
+  assert.deepEqual(cells[field("reviewer")], [{ id: "a" }]);
+  assert.equal(cells[field("reviewed_at")], row.reviewedAt);
+  assert.equal(cells[field("next_review")], Date.parse("2026-11-02T00:00:00-08:00"));
+  cells[field("reviewer")][0].name = "甲";
+  reviews.table.records.set("rec000", { ...cells, [field("conclusion")]: [{ text: "首" }, { text: "选" }] });
+  const canonical = await sdk.listReviews();
+  assert.equal(canonical.length, 2);
+  assert.equal(canonical.find((r) => r.businessId === "r:one").conclusion, "首选");
+  assert.equal(sdk.reviewerLabel("a"), "甲");
+  assert.equal((await sdk.createReviewOnce("one", row)).review.id, "rec000");
+});
+
+test("F0 keeps the SDK usable without a reviews table", async () => {
+  const { port } = await setup();
+  assert.deepEqual(await port.listReviews(), []);
+  assert.equal((await reconcile(port, "not-saved")).status, "not_committed");
+});
+
+test("lost review responses reconcile by business id after reload in both ports", async () => {
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  for (const port of [createMemoryPort(), createBaseSdkPort(base)]) {
+    const actor = { role: "member", userId: "user" };
+    const { project } = await port.createProjectOnce("p", { title: "项目", ownerId: "user", reviewCadenceDays: 7 });
+    const input = { projectId: project.id, now: T("09:00"), operationKey: "lost", conclusion: "已回访" };
+    port.faults.failNextBeforeCommit = true;
+    assert.equal((await recordReview(port, actor, input)).status, "unknown");
+    assert.equal((await reconcile(port, "lost")).status, "not_committed");
+    port.faults.loseNextResponse = true;
+    assert.equal((await recordReview(port, actor, input)).status, "unknown");
+    const again = port.kind === "base-sdk" ? createBaseSdkPort(base) : createMemoryPort(port.snapshot());
+    const rec = await reconcile(again, "lost");
+    assert.equal(rec.status, "duplicate");
+    assert.equal(rec.review.nextReview, "2026-11-11");
+    const retry = await recordReview(again, actor, input);
+    assert.equal(retry.status, "duplicate");
+    assert.deepEqual(await again.listReviews(), [rec.review]);
+  }
 });

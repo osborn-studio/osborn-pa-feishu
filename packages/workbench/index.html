@@ -12,6 +12,7 @@
     <nav class="views" aria-label="切换视图">
       <button type="button" aria-controls="workbench" aria-pressed="true">工作台</button>
       <button type="button" aria-controls="projects" aria-pressed="false" disabled>项目中心</button>
+      <button type="button" aria-controls="reviews" aria-pressed="false" disabled>复盘</button>
     </nav>
     <span class="tag" id="dataTag">本地原型 · 合成数据 · 未接飞书</span>
   </div>
@@ -83,10 +84,15 @@
   <p id="projectHint" class="hint" hidden></p>
   <div id="projectList" aria-label="项目列表"></div>
 </main>
+<main class="projectCenter" id="reviews" hidden>
+  <h1>复盘</h1>
+  <div id="reviewList" aria-label="项目复盘"></div>
+</main>
 <section class="log" aria-live="polite">
   <h2>保存回执</h2>
   <ol id="log"></ol>
 </section>
+<dialog id="reviewDialog" aria-labelledby="reviewHeading"></dialog>
 <dialog id="form">
   <form method="dialog" id="scheduleForm">
     <h3 id="formTitle">安排目标</h3>

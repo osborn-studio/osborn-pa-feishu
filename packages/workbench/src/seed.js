@@ -1,5 +1,5 @@
 // Synthetic demo data only. Names are fictional; no real people or records.
-import { addDays } from "../../rules/src/time.js";
+import { addDays, wallToInstant } from "../../rules/src/time.js";
 import { slotToRange } from "./slots.js";
 
 export const ACTORS = Object.freeze({
@@ -13,14 +13,27 @@ export const ACTORS = Object.freeze({
 // Older previews saved only project ids and titles. Fill in the synthetic
 // details once without resetting goals, calendar edits or operation keys.
 export function upgradePreview(saved, seed) {
-  if (!saved || saved.stakeholders) return saved;
-  const projects = new Map(seed.projects.map((p) => [p.id, p]));
-  for (const p of saved.projects || []) projects.set(p.id, { ...projects.get(p.id), ...p });
-  return { ...saved, projects: [...projects.values()], stakeholders: seed.stakeholders };
+  if (!saved) return saved;
+  if (!saved.stakeholders) {
+    const projects = new Map(seed.projects.map((p) => [p.id, p]));
+    for (const p of saved.projects || []) projects.set(p.id, { ...projects.get(p.id), ...p });
+    saved = { ...saved, projects: [...projects.values()], stakeholders: seed.stakeholders };
+  }
+  if (saved.reviews) return saved;
+  // Demo history must not move a date the viewer has already adjusted.
+  const dates = new Map(saved.projects.map((p) => [p.id, p.nextReview]));
+  const reviews = seed.reviews.filter((r) => dates.has(r.projectId)).map((r) => ({ ...r, nextReview: dates.get(r.projectId) }));
+  return { ...saved, reviews };
 }
 
 export function buildSeed(monday, tz, today = monday) {
   const day = (offset) => addDays(monday, offset);
+  const review = (id, projectId, reviewerId, daysAgo, conclusion, nextReview) => ({
+    id, businessId: `r:${id}`, projectId, reviewerId, conclusion, nextReview,
+    reviewedAt: wallToInstant(`${addDays(today, -daysAgo)}T10:00`, tz),
+  });
+  const launchReview = addDays(today, -2);
+  const opsReview = addDays(today, 4);
   const goal = (id, title, extra) => ({
     id, title, ownerId: "u_alice", visibility: "project", bucket: "this_week", lastShiftDate: today,
     importanceManual: 50, urgencyManual: 35, sampleKey: "demo-v1", ...extra,
@@ -32,14 +45,19 @@ export function buildSeed(monday, tz, today = monday) {
   return {
     projects: [
       { id: "p_launch", businessId: "p_launch", title: "新品试点", ownerId: "u_alice", lifecycle: "in_progress",
-        importanceManual: 88, urgencyManual: 42, importanceReason: "验证首批反馈", dueDate: day(3), nextReview: day(-2), attentionState: "active" },
+        importanceManual: 88, urgencyManual: 42, importanceReason: "验证首批反馈", dueDate: day(3), nextReview: launchReview, reviewCadenceDays: 7, attentionState: "active" },
       { id: "p_ops", businessId: "p_ops", title: "内部流程改进", ownerId: "u_alice", lifecycle: "in_progress",
-        importanceManual: 74, urgencyManual: 18, dueDate: day(21), nextReview: day(7), attentionState: "watch" },
+        importanceManual: 74, urgencyManual: 18, dueDate: day(21), nextReview: opsReview, reviewCadenceDays: 14, attentionState: "watch" },
       { id: "p_library", businessId: "p_library", title: "培训资料整理", ownerId: "u_alice",
         importanceManual: 37, urgencyManual: 15, dueDate: day(42), nextReview: day(14), attentionState: "parked" },
       { id: "p_support", businessId: "p_support", title: "试用反馈回访", ownerId: "u_bob",
-        importanceManual: 46, urgencyManual: 28, dueDate: day(-1), nextReview: day(1), attentionState: "active",
+        importanceManual: 46, urgencyManual: 28, dueDate: day(-1), nextReview: today, reviewCadenceDays: 7, attentionState: "active",
         pinnedTier: "P1", pinReason: "本周集中处理反馈" },
+    ],
+    reviews: [
+      review("r1", "p_ops", "u_alice", 10, "审批步骤已合并，接下来统计处理时长。", opsReview),
+      review("r2", "p_launch", "u_lead", 9, "保留第一批试点名额。\n下次核对访谈结果。", launchReview),
+      review("r3", "p_support", "u_bob", 7, "已整理常见问题，下一轮回访核对解决情况。", today),
     ],
     stakeholders: [
       { id: "s1", businessId: "s1", label: "试点团队", projectId: "p_launch", influence: 90, sentiment: "blocked", nextTouchpoint: day(-1) },

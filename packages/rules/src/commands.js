@@ -20,7 +20,8 @@
 import { canCreateProject, canEditProject, canEditTimeBlock, canScheduleGoal, POLICY_VERSION } from "./policy.js";
 import { BUCKETS } from "./period-shift.js";
 import { QUADRANTS, TIERS } from "./priority.js";
-import { toLocalDate } from "./time.js";
+import { nextReviewFromCadence } from "./project.js";
+import { toInstant, toLocalDate } from "./time.js";
 
 export const COMMAND_CONTRACT_VERSION = "commands@1";
 export const MAX_BLOCK_MS = 31 * 86_400_000;
@@ -288,6 +289,38 @@ export async function addStakeholder(port, actor, { operationKey, projectId, lab
       projectId, label: String(label).trim(), influence, sentiment, nextTouchpoint,
     });
     return receipt(created ? "committed" : "duplicate", { operationKey, stakeholder });
+  });
+}
+
+export async function recordReview(port, actor, { projectId, conclusion, nextReview, operationKey, now, expectedRevision }) {
+  if (!operationKey) return reject(operationKey, "operation_key_required");
+  const project = await port.getProject(projectId);
+  if (!project) return reject(operationKey, "project_not_found");
+  if (!actor?.userId || !canEditProject(actor, project)) return reject(operationKey, "forbidden");
+  const text = typeof conclusion === "string" ? conclusion.trim() : "";
+  if (!text || text.length > 2000) return reject(operationKey, "invalid_conclusion");
+  const reviewedAt = toInstant(now);
+  if (!Number.isFinite(reviewedAt)) return reject(operationKey, "invalid_time");
+  const date = nextReview ?? nextReviewFromCadence(project, toLocalDate(reviewedAt, port.timezone));
+  if (!validDate(date)) return reject(operationKey, "invalid_next_review");
+  return guard(port, operationKey, async () => {
+    const { created, review } = await port.createReviewOnce(operationKey, {
+      projectId, conclusion: text, reviewedAt, reviewerId: actor.userId, nextReview: date,
+    });
+    if (review.projectId !== projectId) return reject(operationKey, "forbidden");
+    // A retry must never replay an old schedule over a more recent edit.
+    if (!created) return receipt("duplicate", { operationKey, review });
+    const result = { operationKey, review };
+    if (review.nextReview) {
+      try {
+        const update = await port.updateProjectIfRevision(operationKey, projectId, expectedRevision ?? project.revision, { nextReview: review.nextReview });
+        if (update.conflict) result.reason = "project_conflict";
+      } catch {
+        // The review is already confirmed, even if the project write isn't.
+        result.reason = "project_update_unconfirmed";
+      }
+    }
+    return receipt("committed", result);
   });
 }
 
