@@ -17,8 +17,10 @@
 //   unknown    the outcome could not be confirmed (e.g. response lost);
 //              callers must reconcile(operationKey) instead of retrying blindly
 
-import { canEditTimeBlock, canScheduleGoal, POLICY_VERSION } from "./policy.js";
+import { canCreateProject, canEditProject, canEditTimeBlock, canScheduleGoal, POLICY_VERSION } from "./policy.js";
 import { BUCKETS } from "./period-shift.js";
+import { QUADRANTS, TIERS } from "./priority.js";
+import { toLocalDate } from "./time.js";
 
 export const COMMAND_CONTRACT_VERSION = "commands@1";
 export const MAX_BLOCK_MS = 31 * 86_400_000;
@@ -155,9 +157,96 @@ async function updateBlock(port, actor, { blockId, expectedRevision, operationKe
   });
 }
 
+const validDate = (v) => v === null || (typeof v === "string" && toLocalDate(v) === v);
+const validScore = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
+const reject = (operationKey, reason) => receipt("rejected", { operationKey, reason });
+
+export async function createProject(port, actor, { operationKey, title, dueDate = null }) {
+  if (!operationKey) return reject(operationKey, "operation_key_required");
+  if (!canCreateProject(actor)) return reject(operationKey, "forbidden");
+  const error = validateTitle(title);
+  if (error) return reject(operationKey, error);
+  if (!validDate(dueDate)) return reject(operationKey, "invalid_due_date");
+  return guard(port, operationKey, async () => {
+    const { created, project } = await port.createProjectOnce(operationKey, {
+      title: String(title).trim(), dueDate, ownerId: actor.userId,
+    });
+    return receipt(created ? "committed" : "duplicate", { operationKey, project });
+  });
+}
+
+// Project edits share one permission and revision gate. The form supplies
+// the revision it displayed, never one taken from a fresh permission read.
+async function updateProject(port, actor, { projectId, expectedRevision, operationKey }, patch) {
+  if (!operationKey) return reject(operationKey, "operation_key_required");
+  if (!Number.isInteger(expectedRevision)) return reject(operationKey, "expected_revision_required");
+  const project = await port.getProject(projectId);
+  if (!project) return reject(operationKey, "project_not_found");
+  if (!canEditProject(actor, project)) return reject(operationKey, "forbidden");
+  return guard(port, operationKey, async () => {
+    const result = await port.updateProjectIfRevision(operationKey, projectId, expectedRevision, patch);
+    if (result.conflict) return receipt("conflict", { operationKey, current: result.project });
+    return receipt(result.duplicate ? "duplicate" : "committed", { operationKey, project: result.project });
+  });
+}
+
+export async function updateProjectInputs(port, actor, input) {
+  const { operationKey, attentionState } = input;
+  const patch = {};
+  for (const key of ["importanceManual", "urgencyManual"]) {
+    if (!(key in input)) continue;
+    if (!validScore(input[key])) return reject(operationKey, "invalid_score");
+    patch[key] = input[key];
+  }
+  for (const key of ["importanceReason", "urgencyReason"]) {
+    if (key in input) patch[key] = String(input[key] ?? "").trim();
+  }
+  for (const key of ["dueDate", "nextReview"]) {
+    if (!(key in input)) continue;
+    if (!validDate(input[key])) return reject(operationKey, key === "dueDate" ? "invalid_due_date" : "invalid_next_review");
+    patch[key] = input[key];
+  }
+  if (attentionState !== undefined) {
+    if (!["active", "watch", "parked", "archived"].includes(attentionState)) return reject(operationKey, "invalid_attention_state");
+    patch.attentionState = attentionState;
+  }
+  if (!Object.keys(patch).length) return reject(operationKey, "no_changes");
+  return updateProject(port, actor, input, patch);
+}
+
+export async function pinProject(port, actor, input) {
+  const { operationKey, quadrant = null, tier = null, reason } = input;
+  if (typeof reason !== "string" || !reason.trim()) return reject(operationKey, "pin_reason_required");
+  if (quadrant === null && tier === null) return reject(operationKey, "pin_target_required");
+  if (quadrant !== null && !QUADRANTS.includes(quadrant)) return reject(operationKey, "invalid_quadrant");
+  if (tier !== null && !TIERS.includes(tier)) return reject(operationKey, "invalid_tier");
+  return updateProject(port, actor, input, { pinnedQuadrant: quadrant, pinnedTier: tier, pinReason: reason.trim() });
+}
+
+export async function unpinProject(port, actor, input) {
+  return updateProject(port, actor, input, { pinnedQuadrant: null, pinnedTier: null, pinReason: "" });
+}
+
+export async function addStakeholder(port, actor, { operationKey, projectId, label, influence = 40, sentiment = "neutral", nextTouchpoint = null }) {
+  if (!operationKey) return reject(operationKey, "operation_key_required");
+  const project = await port.getProject(projectId);
+  if (!project) return reject(operationKey, "project_not_found");
+  if (!canEditProject(actor, project)) return reject(operationKey, "forbidden");
+  if (validateTitle(label)) return reject(operationKey, "invalid_label");
+  if (!validScore(influence)) return reject(operationKey, "invalid_influence");
+  if (!["supportive", "neutral", "blocked"].includes(sentiment)) return reject(operationKey, "invalid_sentiment");
+  if (!validDate(nextTouchpoint)) return reject(operationKey, "invalid_next_touchpoint");
+  return guard(port, operationKey, async () => {
+    const { created, stakeholder } = await port.createStakeholderOnce(operationKey, {
+      projectId, label: String(label).trim(), influence, sentiment, nextTouchpoint,
+    });
+    return receipt(created ? "committed" : "duplicate", { operationKey, stakeholder });
+  });
+}
+
 /** After an `unknown` receipt: ask storage what actually happened. */
 export async function reconcile(port, operationKey) {
   const found = await port.findOperation(operationKey);
   if (!found) return receipt("not_committed", { operationKey });
-  return receipt("duplicate", { operationKey, block: found.block });
+  return receipt("duplicate", { operationKey, ...found });
 }

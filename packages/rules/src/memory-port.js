@@ -9,12 +9,16 @@
 // a stale tab gets a conflict instead of overwriting newer data.
 
 import { OutcomeUnknownError, snapshotMismatch } from "./commands.js";
+import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "./project.js";
+import { DEFAULT_TIMEZONE } from "./time.js";
 
 export function createMemoryPort(seed = {}, options = {}) {
-  let goals, projects, blocks, operations, seq;
+  let goals, projects, stakeholders, projectKeys, blocks, operations, seq;
   const load = (s) => {
     goals = new Map((s.goals || []).map((g) => [g.id, { revision: 1, ...g }]));
-    projects = new Map((s.projects || []).map((p) => [p.id, { revision: 1, ...p }]));
+    projects = new Map((s.projects || []).map((p) => [p.id, projectRecord(p, options.tz)]));
+    stakeholders = new Map((s.stakeholders || []).map((s) => [s.id, stakeholderRecord(s, options.tz)]));
+    projectKeys = new Map(s.projectKeys || []); // projectId -> last update key
     blocks = new Map((s.timeBlocks || []).map((b) => [b.id, { revision: 1, ...b }]));
     operations = new Map(s.operations || []); // operationKey -> blockId
     seq = Math.max(blocks.size, ...[...blocks.keys()].map((id) => Number(id.split("_")[1]) || 0));
@@ -39,6 +43,8 @@ export function createMemoryPort(seed = {}, options = {}) {
   function snapshot() {
     return {
       projects: [...projects.values()].map(clone),
+      stakeholders: [...stakeholders.values()].map(clone),
+      projectKeys: [...projectKeys.entries()],
       goals: [...goals.values()].map(clone),
       timeBlocks: [...blocks.values()].map(clone),
       operations: [...operations.entries()],
@@ -54,10 +60,48 @@ export function createMemoryPort(seed = {}, options = {}) {
     return result;
   }
 
+  function createOnce(kind, records, normalize, operationKey, businessId, row) {
+    const existing = uniqueByBusinessId([...records.values()]).find((r) => r.businessId === businessId);
+    if (existing) return maybeLoseResponse({ created: false, [kind]: clone(existing) });
+    let id;
+    do id = `${kind}_${++seq}`; while (records.has(id));
+    const record = normalize({ ...row, id, businessId, revision: 1 }, options.tz);
+    records.set(id, record);
+    save();
+    log.push({ op: kind === "project" ? "createProject" : "createStakeholder", operationKey, id });
+    return maybeLoseResponse({ created: true, [kind]: clone(record) });
+  }
+
   return {
-    faults, log, snapshot,
+    faults, log, snapshot, timezone: options.tz || DEFAULT_TIMEZONE,
     async getGoal(id) { refresh(); return clone(goals.get(id)); },
     async getProject(id) { refresh(); return clone(projects.get(id)); },
+    async listProjects() { refresh(); return uniqueByBusinessId([...projects.values()]).map(clone); },
+    async listStakeholders() { refresh(); return uniqueByBusinessId([...stakeholders.values()]).map(clone); },
+    async createProjectOnce(operationKey, row) {
+      maybeFailBeforeCommit();
+      refresh();
+      return createOnce("project", projects, projectRecord, operationKey, `p:${operationKey}`, row);
+    },
+    async createStakeholderOnce(operationKey, row) {
+      maybeFailBeforeCommit();
+      refresh();
+      return createOnce("stakeholder", stakeholders, stakeholderRecord, operationKey, `s:${operationKey}`, row);
+    },
+    async updateProjectIfRevision(operationKey, id, expectedRevision, patch) {
+      maybeFailBeforeCommit();
+      refresh();
+      const current = projects.get(id);
+      if (!current) throw new Error(`project not found: ${id}`);
+      if (projectKeys.get(id) === operationKey) return maybeLoseResponse({ duplicate: true, project: clone(current) });
+      if (current.revision !== expectedRevision) return { conflict: true, project: clone(current) };
+      const next = projectRecord({ ...current, ...patch, id, businessId: current.businessId, ownerId: current.ownerId, revision: current.revision + 1 }, options.tz);
+      projects.set(id, next);
+      projectKeys.set(id, operationKey);
+      save();
+      log.push({ op: "updateProject", operationKey, id, patch });
+      return maybeLoseResponse({ duplicate: false, project: clone(next) });
+    },
     async getTimeBlock(id) { refresh(); return clone(blocks.get(id)); },
     async listGoals() { refresh(); return [...goals.values()].map(clone); },
     async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity } = {}) {
@@ -67,7 +111,11 @@ export function createMemoryPort(seed = {}, options = {}) {
     async findOperation(operationKey) {
       refresh();
       const id = operations.get(operationKey);
-      return id ? { block: clone(blocks.get(id)) } : null;
+      if (id) return { block: clone(blocks.get(id)) };
+      const project = uniqueByBusinessId([...projects.values()]).find((p) => p.businessId === `p:${operationKey}` || projectKeys.get(p.id) === operationKey);
+      if (project) return { project: clone(project) };
+      const stakeholder = uniqueByBusinessId([...stakeholders.values()]).find((s) => s.businessId === `s:${operationKey}`);
+      return stakeholder ? { stakeholder: clone(stakeholder) } : null;
     },
     async createTimeBlockOnce(operationKey, row) {
       maybeFailBeforeCommit();

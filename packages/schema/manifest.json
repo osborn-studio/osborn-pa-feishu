@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "product": "osborn-pa-feishu",
   "productVersion": "0.1.0",
-  "schemaVersion": "0.1.1",
+  "schemaVersion": "0.2.0",
   "ruleVersions": ["project-priority@1", "goal-priority@1", "period-shift@1", "recurrence@1", "commands@1", "access-policy@1"],
   "fixtureVersions": ["scoring-golden@1"],
   "status": "logical-draft",
@@ -21,7 +21,7 @@
       ],
       "seed": [
         { "key": "instance_id", "value": "<generated at install>" },
-        { "key": "schema_version", "value": "0.1.0" },
+        { "key": "schema_version", "value": "0.2.0" },
         { "key": "timezone", "value": "Asia/Shanghai" },
         { "key": "install_state", "value": "new" },
         { "key": "notifications_enabled", "value": "false" },
@@ -58,6 +58,7 @@
         { "logical": "pinned_quadrant", "type": "select", "options": ["important_urgent", "important_not_urgent", "not_important_urgent", "not_important_not_urgent"] },
         { "logical": "pinned_tier", "type": "select", "options": ["P0", "P1", "P2", "P3"] },
         { "logical": "pin_reason", "type": "text" },
+        { "logical": "last_operation_key", "type": "text", "system": true, "profile": "F1" },
         { "logical": "score_snapshot", "type": "text", "system": true, "note": "JSON of all project-priority@1 intermediates + rule_version + as_of; written by the controlled scorer if Base formulas cannot reproduce the rule" },
         { "logical": "revision", "type": "number", "system": true, "default": 1 }
       ]
@@ -123,6 +124,7 @@
       "logical": "stakeholders", "label": "相关人", "profile": "F1",
       "fields": [
         { "logical": "label", "type": "text", "required": true, "primary": true },
+        { "logical": "business_id", "type": "text", "required": true, "system": true },
         { "logical": "project", "type": "link", "target": "projects", "multiple": false, "required": true },
         { "logical": "influence", "type": "number", "range": [0, 100], "default": 40 },
         { "logical": "sentiment", "type": "select", "options": ["supportive", "neutral", "blocked"] },

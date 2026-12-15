@@ -10,37 +10,46 @@
 //                  local store if the SDK is unavailable.
 
 import { createMemoryPort } from "../../rules/src/memory-port.js";
-import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, joinWorkspace } from "../../rules/src/commands.js";
-import { canReadGoal, redactBlockForViewer } from "../../rules/src/policy.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, joinWorkspace, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
+import { canReadGoal, canCreateProject, redactBlockForViewer } from "../../rules/src/policy.js";
 import { scoreGoal, compareGoals } from "../../rules/src/priority.js";
 import { BUCKETS } from "../../rules/src/period-shift.js";
-import { addDays, wallParts, wallToInstant } from "../../rules/src/time.js";
+import { addDays, DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } from "./slots.js";
 import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-card.js";
-import { ACTORS, buildSeed } from "./seed.js";
+import { createProjectCard, rankProjects } from "./project-card.js";
+import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
-import { planBaseSetup, applyBaseSetup } from "./base-setup.js";
+import { planBaseSetup, applyBaseSetup, classifySetupPlan, projectFeaturesForPlan, PROFILE } from "./base-setup.js";
 import { MANIFEST } from "../../schema/manifest.js";
 
-const TZ = "Asia/Shanghai";
+let TZ = DEFAULT_TIMEZONE;
 const STORE_KEY = "osborn-pa-workbench:v1";
 const GOAL_MIME = "application/x-osborn-goal";
 const BLOCK_MIME = "application/x-osborn-block";
 const STATUS_LABELS = { committed: "已保存", duplicate: "已存在（未重复创建）", conflict: "版本冲突，未覆盖", rejected: "被拒绝", unknown: "结果待确认", not_committed: "确认未保存" };
 
-const today = wallParts(Date.now(), TZ).date;
+let today = wallParts(Date.now(), TZ).date;
 let viewMonday = weekDays(today)[0];
 let actorKey = "alice";
 let goalView = "board";
+const views = { workbench: renderWorkbench, projects: renderProjects };
+let currentView = "workbench";
+let renderVersion = 0;
+let projectFeatures = projectFeaturesForPlan([]);
 const pendingDrops = new Map(); // operationKey -> {goalId, startMs, endMs, title}
 
-const store = {
-  load() { try { return JSON.parse(localStorage.getItem(STORE_KEY) || "null"); } catch { return null; } },
-  save(s) { try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch { /* storage unavailable */ } },
-};
+function localPort() {
+  const seed = buildSeed(viewMonday, TZ);
+  const store = {
+    load() { try { return upgradePreview(JSON.parse(localStorage.getItem(STORE_KEY) || "null"), seed); } catch { return null; } },
+    save(s) { try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch { /* storage unavailable */ } },
+  };
+  return createMemoryPort(seed, { store, tz: TZ, faults: { latencyMs: 250 } });
+}
 // Inside the table-view extension there is no query string: always Base mode.
 const MODE = embeddedBitable() || new URLSearchParams(location.search).get("data") === "base" ? "base" : "local";
-let port = MODE === "local" ? createMemoryPort(buildSeed(weekDays(today)[0], TZ), { store, faults: { latencyMs: 250 } }) : null;
+let port = MODE === "local" ? localPort() : null;
 let baseActor = null; // resolved viewing user in base mode
 
 const $ = (sel) => document.querySelector(sel);
@@ -336,34 +345,160 @@ $("#scheduleForm").addEventListener("submit", async (e) => {
   render();
 });
 
-async function render() {
-  if (!port) return;
+async function renderWorkbench(version) {
   const [goals, blocks] = await Promise.all([port.listGoals(), port.listTimeBlocks()]);
+  if (version !== renderVersion) return;
   renderGoals(goals);
   renderCalendar(blocks);
   closeStaleMenu(blocks);
+}
+
+const projectActions = {
+  createProject: ["新建项目", createProject],
+  updateProjectInputs: ["调整项目", updateProjectInputs],
+  pinProject: ["置顶", pinProject],
+  unpinProject: ["取消置顶", unpinProject],
+  addStakeholder: ["添加相关人", addStakeholder],
+};
+
+const projectErrors = {
+  forbidden: "没有操作权限", project_not_found: "项目不存在", empty_title: "请填写项目名称",
+  title_too_long: "项目名称最多 200 字", invalid_score: "分值应在 0 到 100 之间",
+  invalid_due_date: "截止日期无效", invalid_next_review: "复盘日期无效", invalid_attention_state: "关注状态无效",
+  pin_reason_required: "请填写置顶理由", pin_target_required: "请选择象限或等级",
+  invalid_quadrant: "象限无效", invalid_tier: "等级无效", invalid_label: "请填写相关人称呼",
+  invalid_sentiment: "态度无效", invalid_influence: "影响力应在 0 到 100 之间", invalid_next_touchpoint: "联系日期无效",
+};
+
+function runProjectAction(action, values, project) {
+  const [label, command] = projectActions[action];
+  const operationKey = newKey(action);
+  const input = { ...values, operationKey, projectId: project?.id, expectedRevision: project?.revision };
+  const viewerId = actor().userId;
+  return runCommand(`${label}「${project?.title || values.title}」`, async () => {
+    if (actor().userId !== viewerId) return { status: "rejected", operationKey, reason: "身份已切换" };
+    try {
+      const r = await command(port, actor(), input);
+      if (r.status === "unknown") return { ...r, reason: "请先对账" };
+      if (r.status === "rejected") return { ...r, reason: projectErrors[r.reason] || "请检查输入后重试" };
+      return r;
+    } catch {
+      return { status: "rejected", operationKey, reason: "无法读取项目数据，请刷新后重试" };
+    }
+  });
+}
+
+function setupNewProject() {
+  const form = $("#newProject");
+  const button = form.querySelector("button");
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const title = form.elements.title.value.trim();
+    if (!title || button.disabled) return;
+    button.disabled = true;
+    try {
+      const r = await runProjectAction("createProject", { title, dueDate: form.elements.dueDate.value || null });
+      if (r.status === "committed" || r.status === "duplicate") form.reset();
+    } finally { button.disabled = false; }
+  };
+}
+
+async function renderProjects(version) {
+  const list = $("#projectList");
+  const viewer = actor();
+  const canCreate = canCreateProject(viewer);
+  $("#newProject").hidden = !canCreate;
+  const hint = $("#projectHint");
+  hint.hidden = projectFeatures.stakeholdersAvailable;
+  hint.textContent = "本次评分未计入相关人热度。请在上方升级数据表。";
+  if (!list.childElementCount) list.textContent = "正在读取项目…";
+  const [projects, people] = await Promise.all([
+    port.listProjects(), projectFeatures.stakeholdersAvailable ? port.listStakeholders() : [],
+  ]);
+  if (version !== renderVersion) return;
+  const ranked = rankProjects(projects, people, viewer, Date.now(), TZ);
+  if (!ranked.length) {
+    list.textContent = canCreate ? "还没有项目。在上方输入名称，点击“新建项目”。" : "还没有项目。请联系管理员确认查看权限。";
+    return;
+  }
+  const expanded = new Set([...list.querySelectorAll(".projectDetails[open]")].map((el) => el.parentElement.dataset.projectId));
+  const cards = ranked.map((p) => {
+    const card = createProjectCard(document, p, {
+      ...projectFeatures, onAction: (action, values) => runProjectAction(action, values, p),
+    });
+    if (expanded.has(p.id)) card.querySelector(".projectDetails").open = true;
+    return card;
+  });
+  list.replaceChildren(...cards);
+}
+
+async function render() {
+  if (!port) return;
+  const version = ++renderVersion;
+  try {
+    await views[currentView](version);
+  } catch {
+    if (version !== renderVersion) return;
+    const list = currentView === "projects" ? $("#projectList") : $("#goalList");
+    list.textContent = "读取失败，请检查数据表和权限。";
+    const retry = document.createElement("button");
+    retry.textContent = "重试";
+    retry.onclick = render;
+    list.append(retry);
+  }
+}
+
+function setupViews() {
+  const buttons = document.querySelectorAll(".views button");
+  for (const button of buttons) {
+    button.disabled = false;
+    button.onclick = () => {
+      const next = button.getAttribute("aria-controls");
+      if (next === currentView) return;
+      document.querySelector(".popover")?.remove();
+      $(`#${currentView}`).hidden = true;
+      currentView = next;
+      $(`#${currentView}`).hidden = false;
+      $(".weekControls").hidden = currentView !== "workbench";
+      for (const b of buttons) b.setAttribute("aria-pressed", String(b === button));
+      render();
+    };
+  }
 }
 
 async function connectBase() {
   $("#dataTag").textContent = "连接当前多维表格…";
   let bitable;
   try {
-    bitable = await loadBitable(8000);
+    bitable = await loadBitable();
   } catch (e) {
     throw new Error(`无法加载 Base SDK：${e.message}`);
   }
   // First run in this Base: offer to create the tables instead of failing.
   const plan = await withTimeout(planBaseSetup(bitable.base, MANIFEST), 30000, "检查数据表结构");
-  if (plan.steps.length || plan.conflicts.length) { showSetup(bitable.base, plan); return false; }
-  const p = createBaseSdkPort(bitable.base, { tz: TZ, callTimeoutMs: 8000, onStep: ({ what, ok }) => { if (ok) $("#dataTag").textContent = `连接中：${what} ✓`; } });
-  await p.loadSchema();
+  const decision = classifySetupPlan(MANIFEST, plan);
+  if (decision.blocking) { showSetup(bitable.base, plan); return false; }
+  if (decision.upgrade) {
+    showUpgrade(bitable.base, decision.extraSteps);
+    projectFeatures = projectFeaturesForPlan(decision.extraSteps);
+  }
+  const p = createBaseSdkPort(bitable.base, { callTimeoutMs: 8000, onStep: ({ what, ok }) => { if (ok) $("#dataTag").textContent = `连接中：${what} ✓`; } });
+  const s = await p.loadSchema();
+  TZ = p.timezone;
+  today = wallParts(Date.now(), TZ).date;
+  viewMonday = weekDays(today)[0];
   const userId = await withTimeout(bitable.bridge.getUserId(), 8000, "读取当前用户 getUserId");
   baseActor = await p.resolveActor(userId);
   port = p;
-  const s = await p.loadSchema();
   let timer = null;
-  const refresh = () => { clearTimeout(timer); timer = setTimeout(render, 300); };
-  for (const t of [s.timeBlocks.table, s.goals.table]) {
+  for (const [table, view] of [[s.timeBlocks, "workbench"], [s.goals, "workbench"], [s.projects, "projects"], [s.stakeholders, "projects"]]) {
+    if (!table) continue;
+    const t = table.table;
+    const refresh = () => {
+      if (view !== currentView) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (view === currentView) render(); }, 300);
+    };
     try { t.onRecordAdd(refresh); t.onRecordModify(refresh); t.onRecordDelete?.(refresh); } catch { /* events optional */ }
   }
   $("#dataTag").textContent = `当前多维表格 · ${baseActor.label}`;
@@ -381,19 +516,33 @@ function showSetup(base, plan) {
   const tables = plan.steps.filter((x) => x.op === "create_table").map((x) => x.table);
   const fields = plan.steps.filter((x) => x.op === "create_field").length;
   $("#setupDetail").textContent = plan.conflicts.length
-    ? `已有字段类型不符，不能自动处理：${plan.conflicts.map((c) => `${c.table}.${c.field}`).join("、")}。请改名或删除这些字段后刷新。`
+    ? `已有字段类型不符，不能自动处理：${plan.conflicts.map((c) => `${c.table}.${c.field}`).join("、")}。请联系管理员核对后刷新。`
     : `将新建 ${tables.length} 张表${tables.length ? `（${tables.join("、")}）` : ""}，补 ${fields} 个字段。`;
   $("#setupRun").disabled = plan.conflicts.length > 0;
-  $("#setupRun").onclick = async () => {
-    $("#setupRun").disabled = true;
+  bindSetup(base, $("#setupRun"), $("#setupStatus"));
+}
+
+function showUpgrade(base, steps) {
+  const tables = steps.filter((s) => s.op === "create_table").map((s) => s.table);
+  const changes = tables.length ? `新增${tables.join("、")}等表并补齐字段` : "补齐缺少的字段";
+  $("#upgradeDetail").textContent = `数据表可升级：将${changes}。已有数据不会被改动。`;
+  $("#upgrade").hidden = false;
+  bindSetup(base, $("#upgradeRun"), $("#upgradeStatus"));
+}
+
+function bindSetup(base, button, status) {
+  button.onclick = async () => {
+    button.disabled = true;
+    status.textContent = "正在检查数据表…";
     try {
-      const after = await applyBaseSetup(base, MANIFEST, { onStep: ({ done, total, label }) => { $("#setupStatus").textContent = `${done}/${total} ${label}`; } });
+      const after = await applyBaseSetup(base, MANIFEST, { profile: PROFILE, onStep: ({ done, total, label }) => { status.textContent = `${done}/${total} ${label}`; } });
+      if (after.conflicts.length) throw new Error("存在字段冲突，请联系管理员");
       if (after.steps.length) throw new Error(`还有 ${after.steps.length} 步未完成`);
-      $("#setupStatus").textContent = "已完成，正在打开工作台…";
+      status.textContent = "已完成，正在打开工作台…";
       location.reload();
     } catch (e) {
-      $("#setupStatus").textContent = `创建失败：${e.message}。可能是没有这个多维表格的管理权限；已创建的部分会保留，再点一次会接着创建。`;
-      $("#setupRun").disabled = false;
+      status.textContent = `创建失败：${e.message}。请确认有管理权限。已创建的部分会保留，再点一次会接着创建。`;
+      button.disabled = false;
     }
   };
 }
@@ -440,7 +589,6 @@ async function init() {
     }
     sel.disabled = true;
     try {
-      // Outside a Base plugin the SDK loads but its calls never answer.
       // Each SDK call has its own 8 s timeout naming the call; this is only a backstop.
       const ready = await withTimeout(connectBase(), 90000, "连接多维表格");
       if (!ready) return; // waiting for first-run setup
@@ -460,7 +608,13 @@ async function init() {
     }
   } else {
     for (const [k, a] of Object.entries(ACTORS)) sel.append(new Option(a.label, k));
-    sel.onchange = () => { actorKey = sel.value; render(); };
+    sel.onchange = () => {
+      actorKey = sel.value;
+      $("#projectList").replaceChildren();
+      $("#newProject").reset();
+      $("#log").replaceChildren();
+      render();
+    };
   }
   $("#prev").onclick = () => { viewMonday = addDays(viewMonday, -7); render(); };
   $("#next").onclick = () => { viewMonday = addDays(viewMonday, 7); render(); };
@@ -486,6 +640,8 @@ async function init() {
     };
   });
   setupNewGoal();
+  setupNewProject();
+  setupViews();
   render();
 }
 init();

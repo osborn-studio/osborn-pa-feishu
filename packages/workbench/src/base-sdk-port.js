@@ -17,9 +17,10 @@
 // (see packages/installer/src/plan.js). Domain ids are Base record ids.
 
 import { OutcomeUnknownError, snapshotMismatch } from "../../rules/src/commands.js";
-import { wallParts } from "../../rules/src/time.js";
+import { DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
+import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
 
-export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排" };
+export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排", stakeholders: "相关人" };
 export const CAPABILITIES = Object.freeze({ atomicCreate: false, conditionalUpdate: false });
 
 // ---- cell codec (pure) ----
@@ -61,22 +62,31 @@ export function withTimeout(promise, ms, what) {
   ]).finally(() => clearTimeout(timer));
 }
 
-// Two hosts, one `bitable` object shape:
-// - table-view extension (enterprise self-built app): the bundle entry sets
-//   globalThis.__osbornBitable from @lark-opdev/block-bitable-api;
-// - sidebar plugin page (妙搭 hosting): @lark-base-open/js-sdk from the CDN.
-const SIDEBAR_SDK_URL = "https://cdn.jsdelivr.net/npm/@lark-base-open/js-sdk@1.0.2/+esm";
+// The sidebar and table-view entries both inject their bundled SDK.
 export function embeddedBitable() {
   return globalThis.__osbornBitable || null;
 }
-export async function loadBitable(timeoutMs) {
+export async function loadBitable() {
   const injected = embeddedBitable();
-  if (injected) return injected;
-  const sdk = await withTimeout(import(/* webpackIgnore: true */ SIDEBAR_SDK_URL), timeoutMs, "加载 SDK");
-  return sdk.bitable;
+  if (!injected) throw new Error("请在多维表格插件中打开工作台");
+  return injected;
 }
 
-export function createBaseSdkPort(base, { tz = "Asia/Shanghai", faults: initialFaults, callTimeoutMs = 0, onStep } = {}) {
+// CLI installs may choose another timezone. Older instances and viewers
+// without settings access keep the original workbench default.
+async function instanceTimezone(base, tables) {
+  const settings = tables.find((t) => t.name === "实例设置");
+  if (!settings) return DEFAULT_TIMEZONE;
+  const table = await base.getTableById(settings.id);
+  const ids = new Map((await table.getFieldMetaList()).map((f) => [f.name, f.id]));
+  const { records } = await table.getRecords({ pageSize: 200 });
+  const row = records.find((r) => readText(r.fields?.[ids.get("key")]) === "timezone");
+  const zone = readText(row?.fields?.[ids.get("value")]).trim();
+  if (!zone) return DEFAULT_TIMEZONE;
+  return new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
+}
+
+export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeoutMs = 0, onStep } = {}) {
   const faults = { loseNextResponse: false, failNextBeforeCommit: false, ...initialFaults };
   let schema = null;
   // Each schema call is timed on its own and reported, so a hang names its call.
@@ -96,9 +106,13 @@ export function createBaseSdkPort(base, { tz = "Asia/Shanghai", faults: initialF
   async function loadSchema() {
     if (schema) return schema;
     const list = await step("读取表列表 getTableMetaList", () => base.getTableMetaList());
+    if (!tz) {
+      tz = await withTimeout(instanceTimezone(base, list), callTimeoutMs, "读取实例时区").catch(() => DEFAULT_TIMEZONE);
+    }
     const out = {};
     for (const [key, name] of Object.entries(TABLES)) {
       const meta = list.find((t) => t.name === name);
+      if (!meta && key === "stakeholders") continue; // F0
       if (!meta) throw new Error(`Base 中缺少数据表：${name}（现有：${list.map((t) => t.name).join("、")}）`);
       const table = await step(`打开表 ${name} getTableById`, () => base.getTableById(meta.id));
       const metas = await step(`读取字段 ${name} getFieldMetaList`, () => table.getFieldMetaList());
@@ -158,13 +172,63 @@ export function createBaseSdkPort(base, { tz = "Asia/Shanghai", faults: initialF
     urgencyManual: readNumber(c.urgency_manual) ?? undefined,
     revision: readNumber(c.revision) ?? 1,
   });
-  const toProject = ({ recordId, cells: c }) => ({
+  const toProject = ({ recordId, cells: c }) => projectRecord({
     id: recordId,
+    businessId: readText(c.business_id),
     title: readText(c.title),
     ownerId: readUsers(c.owner)[0]?.id ?? null,
-    attentionState: readSelect(c.attention_state) || "active",
-    revision: readNumber(c.revision) ?? 1,
-  });
+    lifecycle: readSelect(c.lifecycle),
+    attentionState: readSelect(c.attention_state),
+    outcomeText: readText(c.outcome_text),
+    dueDate: readTimestamp(c.due_date),
+    importanceManual: readNumber(c.importance_manual),
+    urgencyManual: readNumber(c.urgency_manual),
+    importanceReason: readText(c.importance_reason),
+    urgencyReason: readText(c.urgency_reason),
+    nextReview: readTimestamp(c.next_review),
+    reviewCadenceDays: readNumber(c.review_cadence_days),
+    pinnedQuadrant: readSelect(c.pinned_quadrant),
+    pinnedTier: readSelect(c.pinned_tier),
+    pinReason: readText(c.pin_reason),
+    revision: readNumber(c.revision),
+  }, tz);
+  const toStakeholder = ({ recordId, cells: c }) => stakeholderRecord({
+    id: recordId,
+    businessId: readText(c.business_id),
+    label: readText(c.label),
+    projectId: readLinkIds(c.project)[0] ?? null,
+    influence: readNumber(c.influence),
+    sentiment: readSelect(c.sentiment),
+    nextTouchpoint: readTimestamp(c.next_touchpoint),
+  }, tz);
+
+  const writeDate = (date) => date ? wallToInstant(`${date}T00:00`, tz) : null;
+  function projectValues(p) {
+    const values = {};
+    const names = {
+      title: "title", outcomeText: "outcome_text", importanceReason: "importance_reason",
+      urgencyReason: "urgency_reason", pinReason: "pin_reason",
+    };
+    for (const [key, name] of Object.entries(names)) {
+      if (key in p) values[name] = writeText(p[key]);
+    }
+    const selects = { lifecycle: "lifecycle", attentionState: "attention_state", pinnedQuadrant: "pinned_quadrant", pinnedTier: "pinned_tier" };
+    for (const [key, name] of Object.entries(selects)) {
+      if (key in p) values[name] = p[key] ? selectValue("projects", name, p[key]) : null;
+    }
+    if ("importanceManual" in p) values.importance_manual = p.importanceManual;
+    if ("urgencyManual" in p) values.urgency_manual = p.urgencyManual;
+    if ("reviewCadenceDays" in p) values.review_cadence_days = p.reviewCadenceDays;
+    if ("dueDate" in p) values.due_date = writeDate(p.dueDate);
+    if ("nextReview" in p) values.next_review = writeDate(p.nextReview);
+    return values;
+  }
+
+  const listProjects = async () => uniqueByBusinessId((await scan("projects")).map(toProject));
+  async function listStakeholders() {
+    if (!(await loadSchema()).stakeholders) return [];
+    return uniqueByBusinessId((await scan("stakeholders")).map(toStakeholder));
+  }
   const toBlock = ({ recordId, cells: c }) => ({
     id: recordId,
     businessId: readText(c.business_id),
@@ -209,8 +273,22 @@ export function createBaseSdkPort(base, { tz = "Asia/Shanghai", faults: initialF
     try { return await fn(); } catch (err) { throw new OutcomeUnknownError(`sdk write failed: ${err?.message || err}`); }
   }
 
+  async function createOnce(table, kind, list, businessId, values) {
+    maybeFailBeforeCommit();
+    const byKey = async () => (await list()).find((r) => r.businessId === businessId);
+    const existing = await byKey();
+    if (existing) return maybeLoseResponse({ created: false, [kind]: existing });
+    const cells = { ...values(), business_id: writeText(businessId) };
+    const data = encode(table, Object.fromEntries(Object.entries(cells).filter(([, v]) => v != null)));
+    const id = await sdkWrite(() => schema[table].table.addRecord(data));
+    const record = await sdkWrite(byKey);
+    if (!record) throw new OutcomeUnknownError(`created ${kind} not found on read-back`);
+    return maybeLoseResponse({ created: record.id === id, [kind]: record });
+  }
+
   return {
     kind: "base-sdk",
+    get timezone() { return tz || DEFAULT_TIMEZONE; },
     capabilities: CAPABILITIES,
     faults,
     loadSchema,
@@ -237,6 +315,42 @@ export function createBaseSdkPort(base, { tz = "Asia/Shanghai", faults: initialF
 
     async getGoal(id) { return (await scan("goals")).map(toGoal).find((g) => g.id === id); },
     async getProject(id) { return (await scan("projects")).map(toProject).find((p) => p.id === id); },
+    listProjects,
+    listStakeholders,
+    async createProjectOnce(operationKey, row) {
+      return createOnce("projects", "project", listProjects, `p:${operationKey}`, () => ({
+        ...projectValues(projectRecord(row, tz)), owner: [{ id: row.ownerId }], revision: 1,
+      }));
+    },
+    async createStakeholderOnce(operationKey, row) {
+      return createOnce("stakeholders", "stakeholder", listStakeholders, `s:${operationKey}`, () => {
+        const s = stakeholderRecord(row, tz);
+        return {
+          label: writeText(s.label), project: writeLink(schema.projects.id, [s.projectId]),
+          influence: s.influence, sentiment: s.sentiment ? selectValue("stakeholders", "sentiment", s.sentiment) : null,
+          next_touchpoint: writeDate(s.nextTouchpoint),
+        };
+      });
+    },
+    async updateProjectIfRevision(operationKey, id, expectedRevision, patch) {
+      maybeFailBeforeCommit();
+      const read = async () => (await scan("projects")).find((r) => r.recordId === id);
+      const row = await read();
+      if (!row) throw new Error(`project not found: ${id}`);
+      const project = toProject(row);
+      if (readText(row.cells.last_operation_key) === operationKey) return maybeLoseResponse({ duplicate: true, project });
+      if (project.revision !== expectedRevision) return { conflict: true, project };
+      const data = encode("projects", {
+        ...projectValues(patch), revision: project.revision + 1, last_operation_key: writeText(operationKey),
+      });
+      await sdkWrite(() => schema.projects.table.setRecord(id, data));
+      const after = await sdkWrite(read);
+      const updated = after && toProject(after);
+      if (!updated || readText(after.cells.last_operation_key) !== operationKey || updated.revision !== project.revision + 1) {
+        return { conflict: true, project: updated };
+      }
+      return maybeLoseResponse({ duplicate: false, project: updated });
+    },
     async listGoals() { return (await scan("goals")).map(toGoal); },
     async getTimeBlock(id) { return (await scan("timeBlocks")).map(toBlock).find((b) => b.id === id); },
     async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity } = {}) {
@@ -251,7 +365,14 @@ export function createBaseSdkPort(base, { tz = "Asia/Shanghai", faults: initialF
       const created = canonicalByOperation(rows.filter((b) => b.operationKey === operationKey)).get(operationKey);
       const updated = rows.find((b) => b.lastOperationKey === operationKey);
       const block = created || updated;
-      return block ? { block } : null;
+      if (block) return { block };
+      const projects = await scan("projects");
+      const update = projects.find((r) => readText(r.cells.last_operation_key) === operationKey);
+      if (update) return { project: toProject(update) };
+      const project = uniqueByBusinessId(projects.map(toProject)).find((p) => p.businessId === `p:${operationKey}`);
+      if (project) return { project };
+      const stakeholder = (await listStakeholders()).find((s) => s.businessId === `s:${operationKey}`);
+      return stakeholder ? { stakeholder } : null;
     },
 
     async createTimeBlockOnce(operationKey, row) {

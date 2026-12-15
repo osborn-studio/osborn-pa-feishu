@@ -16,6 +16,11 @@ button { background: var(--panel); border: 1px solid var(--line); border-radius:
 button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .bar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { display: flex; gap: 10px; align-items: baseline; }
+.views, .weekControls { display: flex; align-items: center; gap: 6px; }
+.views button { min-height: 36px; font-weight: 600; }
+.views [aria-pressed="true"] { color: var(--block-ink); background: var(--accent-soft); border-color: var(--accent); }
+.weekControls[hidden], .projectCenter[hidden], .projectForm[hidden] { display: none; }
+button:disabled { cursor: default; opacity: .6; }
 .tag { font-size: 12px; color: var(--warn); }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .range { min-width: 120px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -73,13 +78,50 @@ dialog label { display: block; margin: 6px 0; }
 .newgoal[hidden] { display: none; }
 .goalsToggle { display: none; margin-left: auto; }
 .goalBody[hidden] { display: none; }
+
+/* Project scores stay aligned across rows. The card expands in place. */
+.projectCenter { width: 100%; max-width: 880px; margin: 0 auto; padding: 16px; overflow-wrap: anywhere; }
+.projectCenter h1 { font-size: 18px; margin: 0; }
+.projectCenter h2 { font-size: 16px; margin: 0; }
+#projectList { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.projectCard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px 4px; font-variant-numeric: tabular-nums; }
+.projectHeading, .projectPriority { display: flex; align-items: center; gap: 8px; }
+.projectHeading { justify-content: space-between; }
+.projectScore { flex: none; font-size: 20px; color: var(--block-ink); }
+.projectPriority { margin: 4px 0; font-size: 13px; }
+.projectPriority .tier { background: var(--accent-soft); color: var(--block-ink); border-radius: 4px; padding: 2px 6px; }
+.projectPriority .hint, .projectPeople .hint { margin: 0; }
+.projectDates, .pinNote { margin: 8px 0; font-size: 13px; }
+.pinNote { color: var(--block-ink); font-weight: 600; }
+.projectMetrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 8px 12px; background: var(--bg); border-radius: 6px; }
+.projectMetrics dt { color: var(--muted); font-size: 12px; }
+.projectMetrics dd { margin: 2px 0 0; font-weight: 600; }
+.projectMetrics div:last-child { color: var(--block-ink); }
+.projectDetails { margin-top: 4px; }
+.projectDetails summary { padding: 10px 0; cursor: pointer; color: var(--block-ink); font-weight: 600; }
+.projectDetails details { border-top: 1px solid var(--line); }
+.projectDetails p { margin: 0 0 8px; }
+.projectPeople { list-style: none; padding: 0; margin: 0 0 8px; }
+.projectPeople li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.projectForm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px 12px; margin-bottom: 12px; }
+#newProject { grid-template-columns: minmax(0, 1fr) minmax(160px, auto) auto; }
+.projectForm label { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
+.projectForm input, .projectForm select { min-width: 0; width: 100%; min-height: 36px; font-size: 14px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
+.projectCenter button { min-height: 36px; }
+.projectForm button { font-weight: 600; border-color: var(--accent); color: var(--block-ink); background: var(--accent-soft); }
+.projectDetails > button { margin: 4px 0 8px; }
+.projectCenter :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.notice, .log li { overflow-wrap: anywhere; }
+
 /* Narrow widths (the Base sidebar is ~400-700px): calendar first, goals below,
    both on screen at once so a goal can still be dragged up into the calendar. */
 @media (max-width: 860px) {
   body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   .bar { padding: 6px 8px; gap: 6px; }
   .bar .tag { display: none; }
-  .notice { margin: 8px 8px 0; }
+  .notice { margin: 8px 8px 0; padding: 8px 12px; overflow: auto; }
+  .notice:not(#setup) { max-height: 24vh; }
+  .projectCenter { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px; }
   .layout { flex: 1 1 auto; min-height: 0; grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; padding: 8px; }
   .layout.goalsCollapsed { grid-template-rows: minmax(0, 1fr) auto; }
   .calendar { overflow: auto; }
@@ -90,4 +132,17 @@ dialog label { display: block; margin: 6px 0; }
   .goals .hint { display: none; }
   .log { flex: none; margin: 0 8px 8px; padding: 4px 8px; }
   .log ol { max-height: 3.4em; }
+}
+@media (max-width: 560px) {
+  .projectCard { padding: 12px 12px 4px; }
+  .projectMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 8px; }
+  .projectMetrics dd { font-size: 13px; }
+  #newProject { grid-template-columns: minmax(0, 1fr) auto; }
+  #newProject label:first-child { grid-column: 1 / -1; }
+  .projectForm input, .projectForm select { font-size: 16px; min-height: 40px; }
+  .projectCenter button, .views button, .projectDetails summary { min-height: 40px; }
+  .projectPeople li { display: grid; }
+}
+@media (max-width: 400px) {
+  .projectDetails .projectForm { grid-template-columns: minmax(0, 1fr); }
 }

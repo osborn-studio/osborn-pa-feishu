@@ -3,14 +3,24 @@ import { addDays } from "../../rules/src/time.js";
 import { slotToRange } from "./slots.js";
 
 export const ACTORS = Object.freeze({
-  alice: { userId: "u_alice", label: "林晓（成员）", role: "member", projectIds: ["p_launch", "p_ops"] },
+  alice: { userId: "u_alice", label: "林晓（成员）", role: "member", projectIds: ["p_launch", "p_ops", "p_library", "p_support"] },
   bob: { userId: "u_bob", label: "周航（成员）", role: "member", projectIds: ["p_launch"] },
   lead: { userId: "u_lead", label: "陈一（项目负责人）", role: "project_admin", projectIds: ["p_launch", "p_ops"], adminProjectIds: ["p_launch"] },
   guest: { userId: "u_guest", label: "访客", role: "guest" },
   admin: { userId: "u_admin", label: "实例管理员", role: "admin" },
 });
 
+// Older previews saved only project ids and titles. Fill in the synthetic
+// details once without resetting goals, calendar edits or operation keys.
+export function upgradePreview(saved, seed) {
+  if (!saved || saved.stakeholders) return saved;
+  const projects = new Map(seed.projects.map((p) => [p.id, p]));
+  for (const p of saved.projects || []) projects.set(p.id, { ...projects.get(p.id), ...p });
+  return { ...saved, projects: [...projects.values()], stakeholders: seed.stakeholders };
+}
+
 export function buildSeed(monday, tz) {
+  const day = (offset) => addDays(monday, offset);
   const goal = (id, title, extra) => ({
     id, title, ownerId: "u_alice", visibility: "project", bucket: "this_week",
     importanceManual: 50, urgencyManual: 35, sampleKey: "demo-v1", ...extra,
@@ -21,8 +31,21 @@ export function buildSeed(monday, tz) {
   };
   return {
     projects: [
-      { id: "p_launch", title: "合成项目：新品试点" },
-      { id: "p_ops", title: "合成项目：内部流程改进" },
+      { id: "p_launch", businessId: "p_launch", title: "新品试点", ownerId: "u_alice", lifecycle: "in_progress",
+        importanceManual: 88, urgencyManual: 42, importanceReason: "验证首批反馈", dueDate: day(3), nextReview: day(-2), attentionState: "active" },
+      { id: "p_ops", businessId: "p_ops", title: "内部流程改进", ownerId: "u_alice", lifecycle: "in_progress",
+        importanceManual: 74, urgencyManual: 18, dueDate: day(21), nextReview: day(7), attentionState: "watch" },
+      { id: "p_library", businessId: "p_library", title: "培训资料整理", ownerId: "u_alice",
+        importanceManual: 37, urgencyManual: 15, dueDate: day(42), nextReview: day(14), attentionState: "parked" },
+      { id: "p_support", businessId: "p_support", title: "试用反馈回访", ownerId: "u_bob",
+        importanceManual: 46, urgencyManual: 28, dueDate: day(-1), nextReview: day(1), attentionState: "active",
+        pinnedTier: "P1", pinReason: "本周集中处理反馈" },
+    ],
+    stakeholders: [
+      { id: "s1", businessId: "s1", label: "试点团队", projectId: "p_launch", influence: 90, sentiment: "blocked", nextTouchpoint: day(-1) },
+      { id: "s2", businessId: "s2", label: "渠道代表", projectId: "p_launch", influence: 60, sentiment: "supportive", nextTouchpoint: day(8) },
+      { id: "s3", businessId: "s3", label: "运营组", projectId: "p_ops", influence: 50, sentiment: "neutral", nextTouchpoint: day(10) },
+      { id: "s4", businessId: "s4", label: "体验组", projectId: "p_support", influence: 40, sentiment: "supportive", nextTouchpoint: day(2) },
     ],
     goals: [
       goal("g1", "完成试点方案初稿", { projectId: "p_launch", bucket: "today", importanceManual: 85, urgencyManual: 70 }),

@@ -8,12 +8,20 @@
 </head>
 <body>
 <header class="bar">
-  <div class="brand"><strong>工作台</strong><span class="tag" id="dataTag">本地原型 · 合成数据 · 未接飞书</span></div>
+  <div class="brand">
+    <nav class="views" aria-label="切换视图">
+      <button type="button" aria-controls="workbench" aria-pressed="true">工作台</button>
+      <button type="button" aria-controls="projects" aria-pressed="false" disabled>项目中心</button>
+    </nav>
+    <span class="tag" id="dataTag">本地原型 · 合成数据 · 未接飞书</span>
+  </div>
   <div class="controls">
     <label>身份 <select id="actor"></select></label>
-    <button id="prev" aria-label="上一周">‹</button>
-    <span id="range" class="range"></span>
-    <button id="next" aria-label="下一周">›</button>
+    <div class="weekControls">
+      <button id="prev" aria-label="上一周">‹</button>
+      <span id="range" class="range"></span>
+      <button id="next" aria-label="下一周">›</button>
+    </div>
     <details class="faults">
       <summary>故障注入</summary>
       <label><input type="checkbox" id="lose"> 下一次保存响应丢失</label>
@@ -32,12 +40,17 @@
   <button id="setupRun">一键创建数据表</button>
   <p class="setupStatus" id="setupStatus" aria-live="polite"></p>
 </section>
+<section id="upgrade" class="notice" hidden>
+  <p id="upgradeDetail"></p>
+  <button id="upgradeRun">升级数据表</button>
+  <span class="setupStatus" id="upgradeStatus" aria-live="polite"></span>
+</section>
 <section id="join" class="notice" hidden>
   <p id="joinText"></p>
   <button id="joinRun"></button>
   <span class="setupStatus" id="joinStatus" aria-live="polite"></span>
 </section>
-<main class="layout">
+<main class="layout" id="workbench">
   <section class="calendar" aria-label="日历时间安排">
     <div id="grid" class="grid"></div>
   </section>
@@ -58,6 +71,17 @@
     <div id="goalList"></div>
     </div>
   </aside>
+</main>
+<main class="projectCenter" id="projects" hidden>
+  <h1>要事为先</h1>
+  <p class="hint">按得分从高到低排列。置顶只固定象限或等级，不改变得分。</p>
+  <form id="newProject" class="projectForm" hidden>
+    <label>项目名称<input name="title" placeholder="例如：新品试点" maxlength="200" required></label>
+    <label>截止日期（选填）<input type="date" name="dueDate"></label>
+    <button type="submit">新建项目</button>
+  </form>
+  <p id="projectHint" class="hint" hidden></p>
+  <div id="projectList" aria-label="项目列表"></div>
 </main>
 <section class="log" aria-live="polite">
   <h2>保存回执</h2>

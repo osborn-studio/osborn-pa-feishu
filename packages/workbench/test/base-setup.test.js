@@ -1,58 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planBaseSetup, applyBaseSetup, toSdkField } from "../src/base-setup.js";
+import { planBaseSetup, applyBaseSetup, classifySetupPlan, toSdkField } from "../src/base-setup.js";
 import { createBaseSdkPort } from "../src/base-sdk-port.js";
 import { joinWorkspace } from "../../rules/src/commands.js";
 import { MANIFEST } from "../../schema/manifest.js";
+import { emptyBase } from "./fake-base.js";
 
-// Minimal fake of the SDK surface used by setup: tables, fields, records.
-function emptyBase() {
-  let n = 0;
-  const id = (p) => `${p}${++n}`;
-  const tables = [];
-  const makeTable = (name, fields) => {
-    const t = {
-      id: id("tbl"), name, metas: [], records: new Map(),
-      async getFieldMetaList() { return structuredClone(t.metas); },
-      async addField(cfg) {
-        if (t.metas.some((m) => m.name === cfg.name)) throw new Error("FieldNameRepeated");
-        const property = cfg.type === 3 ? { options: cfg.property.options.map((o) => ({ id: id("opt"), name: o.name })) } : (cfg.property || {});
-        t.metas.push({ id: id("fld"), name: cfg.name, type: cfg.type, property });
-        return t.metas.at(-1).id;
-      },
-      async getRecords({ pageSize = 200 } = {}) { return { total: t.records.size, hasMore: false, records: [...t.records].slice(0, pageSize).map(([recordId, f]) => ({ recordId, fields: structuredClone(f) })) }; },
-      async addRecord({ fields }) { const r = id("rec"); t.records.set(r, structuredClone(fields)); return r; },
-      async setRecord(r, { fields }) { t.records.set(r, { ...t.records.get(r), ...structuredClone(fields) }); return r; },
-    };
-    for (const f of fields) t.addField(f);
-    tables.push(t);
-    return t;
-  };
-  makeTable("数据表", [{ type: 1, name: "文本" }]);
-  return {
-    tables,
-    base: {
-      async getTableMetaList() { return tables.map((t) => ({ id: t.id, name: t.name })); },
-      async getTableById(tid) { const t = tables.find((x) => x.id === tid); if (!t) throw new Error(`no table ${tid}`); return t; },
-      async addTable({ name, fields }) {
-        if (tables.some((t) => t.name === name)) throw new Error("TableNameRepeated");
-        const t = makeTable(name, fields);
-        return { tableId: t.id, index: tables.length - 1 };
-      },
-    },
-  };
-}
-
-test("empty Base: setup creates the F0 tables and fields; planning again finds nothing", async () => {
+test("empty Base: blocking setup installs all F1 tables and fields", async () => {
   const f = emptyBase();
   const before = await planBaseSetup(f.base, MANIFEST);
+  assert.equal(classifySetupPlan(MANIFEST, before).blocking, true);
   assert.ok(before.steps.length > 30);
   const progress = [];
   const after = await applyBaseSetup(f.base, MANIFEST, { onStep: (p) => progress.push(p), newId: () => "inst-1" });
   assert.equal(after.steps.length, 0);
   assert.deepEqual(after.conflicts, []);
   assert.equal(progress.at(-1).done, before.steps.length);
-  assert.deepEqual(f.tables.map((t) => t.name), ["数据表", "实例设置", "成员", "项目", "目标任务", "时间安排"]);
+  assert.deepEqual(f.tables.map((t) => t.name), ["数据表", "实例设置", "成员", "项目", "目标任务", "时间安排", "相关人", "复盘", "重复系列", "操作记录"]);
+  assert.deepEqual(classifySetupPlan(MANIFEST, after), { blocking: false, upgrade: false, coreSteps: [], extraSteps: [] });
   const blocks = f.tables.find((t) => t.name === "时间安排");
   const goals = f.tables.find((t) => t.name === "目标任务");
   assert.equal(blocks.metas.find((m) => m.name === "goal").property.tableId, goals.id);
@@ -64,6 +29,44 @@ test("empty Base: setup creates the F0 tables and fields; planning again finds n
   const actor = await port.resolveActor("ou_new");
   assert.equal(actor.registered, false);
   assert.deepEqual(await port.listGoals(), []);
+  assert.deepEqual(await port.listStakeholders(), []);
+});
+
+test("F0 opens normally, including after an interrupted F1 upgrade on core tables", async () => {
+  const f = emptyBase();
+  await applyBaseSetup(f.base, MANIFEST, { profile: "F0" });
+  const projects = f.tables.find((t) => t.name === "项目");
+  await projects.addRecord({ fields: { [projects.metas[0].id]: [{ text: "保留" }] } });
+  const before = structuredClone(projects.records);
+  const plan = classifySetupPlan(MANIFEST, await planBaseSetup(f.base, MANIFEST));
+  assert.equal(plan.blocking, false);
+  assert.equal(plan.upgrade, true);
+  assert.ok(plan.extraSteps.some((s) => s.table === "项目" && s.field?.name === "last_operation_key"));
+  assert.ok(plan.extraSteps.some((s) => s.table === "时间安排" && s.field?.name === "series"));
+  const port = createBaseSdkPort(f.base);
+  assert.equal((await port.listProjects())[0].title, "保留");
+  assert.deepEqual(await port.listStakeholders(), []);
+  await assert.rejects(applyBaseSetup(f.base, MANIFEST, {
+    onStep({ done }) { if (done === 6) throw new Error("interrupted"); },
+  }), /interrupted/);
+  const rest = classifySetupPlan(MANIFEST, await planBaseSetup(f.base, MANIFEST));
+  assert.equal(rest.upgrade, true);
+  assert.equal(rest.extraSteps.length, plan.extraSteps.length - 6);
+  assert.equal((await applyBaseSetup(f.base, MANIFEST)).steps.length, 0);
+  assert.deepEqual(projects.records, before);
+});
+
+test("a missing F0 field or a conflict even in an extra table blocks setup", async () => {
+  const f = emptyBase();
+  await applyBaseSetup(f.base, MANIFEST);
+  const current = await planBaseSetup(f.base, MANIFEST);
+  const missing = { op: "create_field", table: "项目", field: { name: "owner" } };
+  const core = classifySetupPlan(MANIFEST, { ...current, steps: [missing] });
+  assert.deepEqual(core.coreSteps, [missing]);
+  assert.equal(core.blocking, true);
+  const conflict = classifySetupPlan(MANIFEST, { ...current, conflicts: [{ table: "相关人", field: "business_id" }] });
+  assert.equal(conflict.blocking, true);
+  assert.equal(conflict.upgrade, false);
 });
 
 test("running setup twice does not duplicate seed rows or fields", async () => {
@@ -72,6 +75,22 @@ test("running setup twice does not duplicate seed rows or fields", async () => {
   const again = await applyBaseSetup(f.base, MANIFEST);
   assert.equal(again.steps.length, 0);
   assert.equal(f.tables.find((t) => t.name === "实例设置").records.size, 7);
+});
+
+test("the SDK uses the seeded instance timezone, or the workbench default if settings cannot be read", async () => {
+  const f = emptyBase();
+  await applyBaseSetup(f.base, MANIFEST, { timezone: "America/Los_Angeles" });
+  const port = createBaseSdkPort(f.base);
+  const { project } = await port.createProjectOnce("tz", { ownerId: "a", title: "测试", dueDate: "2026-11-02" });
+  const projects = f.tables.find((t) => t.name === "项目");
+  const dueId = projects.metas.find((m) => m.name === "due_date").id;
+  assert.equal(port.timezone, "America/Los_Angeles");
+  assert.equal(projects.records.get(project.id)[dueId], Date.parse("2026-11-02T00:00:00-08:00"));
+  const settings = f.tables.find((t) => t.name === "实例设置");
+  settings.getRecords = async () => { throw new Error("denied"); };
+  const restricted = createBaseSdkPort(f.base);
+  await restricted.loadSchema();
+  assert.equal(restricted.timezone, "Asia/Shanghai");
 });
 
 test("an existing field with the wrong type stops setup before any write", async () => {

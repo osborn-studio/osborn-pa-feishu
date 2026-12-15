@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBaseSdkPort, canonicalByOperation, readText, readSelect } from "../src/base-sdk-port.js";
-import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal } from "../../rules/src/commands.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
+import { createMemoryPort } from "../../rules/src/memory-port.js";
 
 // Fake of the Base JS SDK subset the port uses, with the SDK's cell shapes:
 // text = segments, select = {id,text}, user = [{id,name}], link = {recordIds,tableId}, datetime = ms.
@@ -43,7 +44,18 @@ function fakeBase() {
   const txt = (s) => [{ type: "text", text: s }];
 
   const members = table("成员", [["display_label", 1], ["business_id", 1], ["account", 11], ["product_role", 3, ["admin", "project_admin", "member", "guest"]], ["active", 7]]);
-  const projects = table("项目", [["title", 1], ["business_id", 1], ["owner", 11], ["attention_state", 3, ["active", "watch", "parked", "archived"]], ["revision", 2]]);
+  const projects = table("项目", [
+    ["title", 1], ["business_id", 1], ["owner", 11], ["attention_state", 3, ["active", "watch", "parked", "archived"]], ["revision", 2],
+    ["lifecycle", 3, ["not_started", "in_progress", "completed"]], ["outcome_text", 1], ["due_date", 5],
+    ["importance_manual", 2], ["urgency_manual", 2], ["importance_reason", 1], ["urgency_reason", 1],
+    ["next_review", 5], ["review_cadence_days", 2], ["pinned_tier", 3, ["P0", "P1", "P2", "P3"]],
+    ["pinned_quadrant", 3, ["important_urgent", "important_not_urgent", "not_important_urgent", "not_important_not_urgent"]],
+    ["pin_reason", 1], ["last_operation_key", 1],
+  ]);
+  table("相关人", [
+    ["label", 1], ["business_id", 1], ["project", 18], ["influence", 2],
+    ["sentiment", 3, ["supportive", "neutral", "blocked"]], ["next_touchpoint", 5],
+  ]);
   const goals = table("目标任务", [["title", 1], ["business_id", 1], ["project", 18], ["accountable_owner", 11], ["assignees", 11], ["visibility", 3, ["private", "project"]], ["status", 3, ["not_started", "in_progress", "done", "stalled"]], ["bucket", 3, ["inbox", "today", "this_week"]], ["due_date", 5], ["archived", 7], ["importance_manual", 2], ["urgency_manual", 2], ["revision", 2]]);
   const blocks = table("时间安排", [["title", 1], ["business_id", 1], ["goal", 18], ["owner", 11], ["start_at", 5], ["end_at", 5], ["all_day", 7], ["timezone", 1], ["state", 3, ["planned", "done", "cancelled"]], ["operation_key", 1], ["last_operation_key", 1], ["source", 3, ["workbench_drag", "workbench_form", "import"]], ["revision", 2]]);
   table("数据表", [["文本", 1]]);
@@ -221,7 +233,7 @@ test("loadSchema names the SDK call that hangs and reports each step", async () 
 test("loadSchema names a missing table and lists the ones present", async () => {
   const f = fakeBase();
   f.tables.delete("时间安排");
-  await assert.rejects(createBaseSdkPort(f.base).loadSchema(), /缺少数据表：时间安排（现有：成员、项目、目标任务、数据表）/);
+  await assert.rejects(createBaseSdkPort(f.base).loadSchema(), /缺少数据表：时间安排（现有：成员、项目、相关人、目标任务、数据表）/);
 });
 
 test("an edit made directly in the table (revision unchanged) → conflict when the caller passes its snapshot", async () => {
@@ -255,4 +267,95 @@ test("createGoal writes one goal in SDK shapes owned by the viewer; same key →
   const again = await createGoal(port, actor, { title: "试用目标", bucket: "today", operationKey: "goal-op-1" });
   assert.equal(again.status, "duplicate");
   assert.equal(goalsT.records.size, 2);
+});
+
+test("project and stakeholder rows round-trip through both ports in the instance timezone", async () => {
+  const f = fakeBase();
+  const tz = "America/Los_Angeles";
+  const sdk = createBaseSdkPort(f.base, { tz });
+  const memory = createMemoryPort({}, { tz });
+  const row = {
+    title: "试点", ownerId: f.me.id, lifecycle: "in_progress", attentionState: "watch", outcomeText: "上线",
+    dueDate: "2026-11-01", importanceManual: 0, urgencyManual: 100, importanceReason: "原因一", urgencyReason: "原因二",
+    nextReview: "2026-11-04", reviewCadenceDays: 7, pinnedTier: "P2", pinnedQuadrant: "important_urgent", pinReason: "试验",
+  };
+  for (const port of [memory, sdk]) {
+    const { created, project } = await port.createProjectOnce("new", row);
+    assert.equal(created, true);
+    assert.deepEqual(project, { ...row, id: project.id, businessId: "p:new", revision: 1 });
+    assert.deepEqual(await port.createProjectOnce("new", { ...row, title: "忽略" }), { created: false, project });
+    assert.deepEqual((await port.listProjects()).filter((p) => p.businessId), [project]);
+    const person = { label: "渠道代表", projectId: project.id, sentiment: "blocked", influence: 90, nextTouchpoint: "2026-10-31" };
+    const { stakeholder } = await port.createStakeholderOnce("add", person);
+    assert.deepEqual(stakeholder, { ...person, id: stakeholder.id, businessId: "s:add" });
+    assert.deepEqual(await port.createStakeholderOnce("add", person), { created: false, stakeholder });
+    assert.deepEqual(await port.listStakeholders(), [stakeholder]);
+    const patch = { dueDate: null, nextReview: "2026-12-01", urgencyManual: 0, pinnedTier: null, pinnedQuadrant: null, pinReason: "" };
+    const result = { ...project, ...patch, revision: 2 };
+    assert.deepEqual(await port.updateProjectIfRevision("edit", project.id, 1, patch), { duplicate: false, project: result });
+    assert.deepEqual(await port.updateProjectIfRevision("edit", project.id, 1, patch), { duplicate: true, project: result });
+    assert.deepEqual(await port.updateProjectIfRevision("other", project.id, 1, patch), { conflict: true, project: result });
+    assert.deepEqual(await port.getProject(project.id), result);
+  }
+  const projects = f.tables.get("项目");
+  const people = f.tables.get("相关人");
+  const [person] = await sdk.listStakeholders();
+  const cells = projects.records.get(person.projectId);
+  assert.equal(cells[f.fid(projects, "due_date")], null);
+  assert.equal(cells[f.fid(projects, "next_review")], Date.parse("2026-12-01T00:00:00-08:00"));
+  assert.equal(readText(cells[f.fid(projects, "last_operation_key")]), "edit");
+  const contact = people.records.get(person.id);
+  assert.equal(contact[f.fid(people, "next_touchpoint")], Date.parse("2026-10-31T00:00:00-07:00"));
+  assert.deepEqual(contact[f.fid(people, "project")].recordIds, [person.projectId]);
+  assert.equal(contact[f.fid(people, "project")].tableId, projects.id);
+  assert.ok((await sdk.resolveActor(f.me.id)).projectIds.includes(person.projectId));
+});
+
+test("SDK project commands reconcile lost responses, retry with the same key and clear pins", async () => {
+  const { port, actor, f } = await setup();
+  const edit = { projectId: "recP", expectedRevision: 1 };
+  for (const [command, args, kind] of [
+    [createProject, { operationKey: "new", title: "新建", dueDate: "2026-11-04" }, "project"],
+    [updateProjectInputs, { ...edit, operationKey: "edit", importanceManual: 90, nextReview: "2026-11-04" }, "project"],
+    [pinProject, { ...edit, operationKey: "pin", expectedRevision: 2, tier: "P0", reason: "关键" }, "project"],
+    [unpinProject, { ...edit, operationKey: "clear", expectedRevision: 3 }, "project"],
+    [addStakeholder, { ...edit, operationKey: "add", label: "客户代表" }, "stakeholder"],
+  ]) {
+    port.faults.loseNextResponse = true;
+    assert.equal((await command(port, actor, args)).status, "unknown");
+    const rec = await reconcile(port, args.operationKey);
+    assert.equal(rec.status, "duplicate");
+    const retry = await command(port, actor, args);
+    assert.equal(retry.status, "duplicate");
+    assert.deepEqual(rec[kind], retry[kind]);
+  }
+  const current = await port.getProject(edit.projectId);
+  assert.equal(current.revision, 4);
+  assert.equal(current.pinnedTier, null);
+  assert.equal(current.pinReason, "");
+  assert.equal(current.importanceManual, 90);
+  assert.equal(f.tables.get("项目").records.size, 2);
+  assert.equal(f.tables.get("相关人").records.size, 1);
+  assert.equal(f.tables.get("项目").records.get(edit.projectId)[f.fid(f.tables.get("项目"), "next_review")], T("00:00"));
+});
+
+test("SDK detects project write races and counts concurrent duplicate stakeholders only once", async () => {
+  const { port, f } = await setup();
+  const projects = f.tables.get("项目");
+  const set = projects.setRecord;
+  projects.setRecord = async (id, data) => {
+    await set(id, data);
+    await set(id, { fields: { [f.fid(projects, "last_operation_key")]: f.txt("other") } });
+  };
+  assert.ok((await port.updateProjectIfRevision("mine", "recP", 1, { importanceManual: 30 })).conflict);
+  const people = f.tables.get("相关人");
+  people.hooks.beforeAdd = async () => {
+    people.records.set("rec0000", { [f.fid(people, "business_id")]: f.txt("s:add") });
+  };
+  const r = await port.createStakeholderOnce("add", { label: "测试", projectId: "recP" });
+  assert.equal(r.created, false);
+  assert.equal(r.stakeholder.id, "rec0000");
+  assert.equal(r.stakeholder.sentiment, null, "a blank attitude must not add neutral heat");
+  assert.equal(people.records.size, 2);
+  assert.deepEqual(await port.listStakeholders(), [r.stakeholder]);
 });

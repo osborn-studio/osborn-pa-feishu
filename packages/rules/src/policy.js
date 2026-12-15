@@ -9,6 +9,23 @@
 
 export const POLICY_VERSION = "access-policy@1";
 
+export function canCreateProject(actor) {
+  return Boolean(actor?.userId) && actor.registered !== false && actor.role !== "guest";
+}
+
+export function canEditProject(actor, project) {
+  if (!actor || !project || actor.role === "guest" || actor.registered === false) return false;
+  if (actor.role === "admin") return true;
+  if (actor.userId && actor.userId === project.ownerId) return true;
+  return actor.role === "project_admin" && (actor.adminProjectIds || []).includes(project.id);
+}
+
+export function canReadProject(actor, project) {
+  if (!actor || !project || actor.registered === false) return false;
+  if (actor.role === "guest") return Boolean(project.guestReadable);
+  return canEditProject(actor, project) || (actor.projectIds || []).includes(project.id);
+}
+
 export function canReadGoal(actor, goal, project) {
   if (!actor || !goal) return false;
   if (actor.role === "admin") return true;

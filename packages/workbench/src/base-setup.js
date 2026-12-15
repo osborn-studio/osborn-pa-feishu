@@ -3,11 +3,37 @@
 // Re-runnable: planning again after applying yields no steps. Never deletes
 // or retypes anything; a field with the wrong type stops setup as a conflict.
 
-import { planInstall } from "../../installer/src/plan.js";
+import { fieldInProfile, planInstall, tablesForProfile } from "../../installer/src/plan.js";
 
 // Base JS SDK FieldType → planner type names.
 const SDK_TYPES = { 1: "text", 2: "number", 3: "select", 4: "multi_select", 5: "datetime", 7: "checkbox", 11: "user", 18: "link", 21: "link", 20: "formula" };
-export const PROFILE = "F0";
+export const PROFILE = "F1";
+
+// An F1-only field can also live on an F0 table (e.g. 时间安排.series).
+export function classifySetupPlan(manifest, { steps, conflicts }) {
+  const core = new Map(tablesForProfile(manifest, "F0").map((t) => [
+    t.label, new Set(t.fields.filter((f) => fieldInProfile(f, "F0")).map((f) => f.logical)),
+  ]));
+  const coreSteps = [];
+  const extraSteps = [];
+  for (const step of steps) {
+    const fields = core.get(step.table);
+    const required = fields && (step.op === "create_table" || fields.has(step.field.name));
+    (required ? coreSteps : extraSteps).push(step);
+  }
+  const blocking = conflicts.length > 0 || coreSteps.length > 0;
+  return { blocking, upgrade: !blocking && extraSteps.length > 0, coreSteps, extraSteps };
+}
+
+// A pre-upgrade 相关人 table without business_id can still contribute heat.
+export function projectFeaturesForPlan(extraSteps) {
+  const missing = extraSteps.filter((s) => s.table === "相关人");
+  return {
+    stakeholdersAvailable: missing.every((s) => s.field?.name === "business_id"),
+    canAddStakeholders: !missing.length,
+    updatesAvailable: !extraSteps.some((s) => s.table === "项目" && s.field?.name === "last_operation_key"),
+  };
+}
 
 /** { tables: [{ id, name, fields: [{ name, type }] }] } as the planner expects. */
 export async function readStructure(base) {
