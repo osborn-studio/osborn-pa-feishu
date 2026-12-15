@@ -13,9 +13,10 @@ import { projectRecord, stakeholderRecord, uniqueByBusinessId } from "./project.
 import { DEFAULT_TIMEZONE } from "./time.js";
 
 export function createMemoryPort(seed = {}, options = {}) {
-  let goals, projects, stakeholders, projectKeys, blocks, operations, seq;
+  let goals, goalOperations, projects, stakeholders, projectKeys, blocks, operations, seq;
   const load = (s) => {
     goals = new Map((s.goals || []).map((g) => [g.id, { revision: 1, ...g }]));
+    goalOperations = new Map(s.goalOperations || []); // operationKey -> goalId
     projects = new Map((s.projects || []).map((p) => [p.id, projectRecord(p, options.tz)]));
     stakeholders = new Map((s.stakeholders || []).map((s) => [s.id, stakeholderRecord(s, options.tz)]));
     projectKeys = new Map(s.projectKeys || []); // projectId -> last update key
@@ -46,6 +47,7 @@ export function createMemoryPort(seed = {}, options = {}) {
       stakeholders: [...stakeholders.values()].map(clone),
       projectKeys: [...projectKeys.entries()],
       goals: [...goals.values()].map(clone),
+      goalOperations: [...goalOperations.entries()],
       timeBlocks: [...blocks.values()].map(clone),
       operations: [...operations.entries()],
     };
@@ -112,6 +114,8 @@ export function createMemoryPort(seed = {}, options = {}) {
       refresh();
       const id = operations.get(operationKey);
       if (id) return { block: clone(blocks.get(id)) };
+      const goalId = goalOperations.get(operationKey);
+      if (goalId) return { goal: clone(goals.get(goalId)) };
       const project = uniqueByBusinessId([...projects.values()]).find((p) => p.businessId === `p:${operationKey}` || projectKeys.get(p.id) === operationKey);
       if (project) return { project: clone(project) };
       const stakeholder = uniqueByBusinessId([...stakeholders.values()]).find((s) => s.businessId === `s:${operationKey}`);
@@ -167,11 +171,22 @@ export function createMemoryPort(seed = {}, options = {}) {
       log.push({ op: "createGoal", operationKey, id: goal.id });
       return maybeLoseResponse({ created: true, goal: clone(goal) });
     },
-    async patchGoal(id, patch) {
+    async updateGoalIfRevision(operationKey, id, expectedRevision, patch) {
+      maybeFailBeforeCommit();
       refresh();
-      const g = goals.get(id);
-      goals.set(id, { ...g, ...patch, revision: g.revision + 1 });
+      const current = goals.get(id);
+      if (!current) throw new Error(`goal not found: ${id}`);
+      if (goalOperations.get(operationKey) === id) return maybeLoseResponse({ duplicate: true, goal: clone(current) });
+      if (current.revision !== expectedRevision) return { conflict: true, goal: clone(current) };
+      const next = { ...current, revision: current.revision + 1 };
+      for (const key of ["importanceManual", "urgencyManual"]) {
+        if (key in patch) next[key] = patch[key];
+      }
+      goals.set(id, next);
+      goalOperations.set(operationKey, id);
       save();
+      log.push({ op: "updateGoal", operationKey, id, patch });
+      return maybeLoseResponse({ duplicate: false, goal: clone(next) });
     },
   };
 }

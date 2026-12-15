@@ -11,6 +11,7 @@ import { daysUntil, DEFAULT_TIMEZONE } from "./time.js";
 export const PROJECT_RULE_VERSION = "project-priority@1";
 export const GOAL_RULE_VERSION = "goal-priority@1";
 export const GOAL_DEFAULTS = Object.freeze({ importanceManual: 50, urgencyManual: 35 });
+export const QUADRANT_THRESHOLD = 50;
 export const QUADRANTS = Object.freeze([
   "important_urgent", "important_not_urgent", "not_important_urgent", "not_important_not_urgent",
 ]);
@@ -25,8 +26,8 @@ export function clamp100(value) {
 }
 
 export function deriveQuadrant(importance, urgency) {
-  const important = clamp100(importance) >= 50;
-  const urgent = clamp100(urgency) >= 50;
+  const important = clamp100(importance) >= QUADRANT_THRESHOLD;
+  const urgent = clamp100(urgency) >= QUADRANT_THRESHOLD;
   if (important && urgent) return "important_urgent";
   if (important) return "important_not_urgent";
   if (urgent) return "not_important_urgent";

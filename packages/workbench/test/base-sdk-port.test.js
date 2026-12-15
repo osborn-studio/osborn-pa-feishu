@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBaseSdkPort, canonicalByOperation, readText, readSelect } from "../src/base-sdk-port.js";
-import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, reconcile, createGoal, updateGoalPriority, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
 import { createMemoryPort } from "../../rules/src/memory-port.js";
 
 // Fake of the Base JS SDK subset the port uses, with the SDK's cell shapes:
@@ -56,7 +56,11 @@ function fakeBase() {
     ["label", 1], ["business_id", 1], ["project", 18], ["influence", 2],
     ["sentiment", 3, ["supportive", "neutral", "blocked"]], ["next_touchpoint", 5],
   ]);
-  const goals = table("目标任务", [["title", 1], ["business_id", 1], ["project", 18], ["accountable_owner", 11], ["assignees", 11], ["visibility", 3, ["private", "project"]], ["status", 3, ["not_started", "in_progress", "done", "stalled"]], ["bucket", 3, ["inbox", "today", "this_week"]], ["due_date", 5], ["archived", 7], ["importance_manual", 2], ["urgency_manual", 2], ["revision", 2]]);
+  const goals = table("目标任务", [
+    ["title", 1], ["business_id", 1], ["project", 18], ["accountable_owner", 11], ["assignees", 11], ["visibility", 3, ["private", "project"]],
+    ["status", 3, ["not_started", "in_progress", "done", "stalled"]], ["bucket", 3, ["inbox", "today", "this_week"]], ["due_date", 5], ["archived", 7],
+    ["importance_manual", 2], ["urgency_manual", 2], ["last_operation_key", 1], ["revision", 2],
+  ]);
   const blocks = table("时间安排", [["title", 1], ["business_id", 1], ["goal", 18], ["owner", 11], ["start_at", 5], ["end_at", 5], ["all_day", 7], ["timezone", 1], ["state", 3, ["planned", "done", "cancelled"]], ["operation_key", 1], ["last_operation_key", 1], ["source", 3, ["workbench_drag", "workbench_form", "import"]], ["revision", 2]]);
   table("数据表", [["文本", 1]]);
 
@@ -111,6 +115,57 @@ test("reads goals with links, owners, selects and numbers", async () => {
     { id: g.id, title: g.title, ownerId: g.ownerId, projectId: g.projectId, visibility: g.visibility, bucket: g.bucket, importanceManual: g.importanceManual, archived: g.archived },
     { id: "recG", title: "合成目标", ownerId: "ou_me", projectId: "recP", visibility: "project", bucket: "today", importanceManual: 80, archived: false },
   );
+});
+
+test("SDK goal updates map both scores, preserve other cells and check the key before the revision", async () => {
+  const { port, f } = await setup();
+  const goals = f.tables.get("目标任务");
+  const before = goals.records.get("recG");
+  const patch = { importanceManual: 100, urgencyManual: 0 };
+  const goal = { ...await port.getGoal("recG"), ...patch, revision: 2 };
+  let writes = 0;
+  goals.hooks.beforeSet = () => { writes++; };
+  assert.deepEqual(await port.updateGoalIfRevision("edit", "recG", 1, patch), { duplicate: false, goal });
+  assert.deepEqual(goals.records.get("recG"), {
+    ...before, [f.fid(goals, "importance_manual")]: 100, [f.fid(goals, "urgency_manual")]: 0,
+    [f.fid(goals, "revision")]: 2, [f.fid(goals, "last_operation_key")]: f.txt("edit"),
+  });
+  const reopened = createBaseSdkPort(f.base);
+  assert.deepEqual(await reopened.updateGoalIfRevision("edit", "recG", 1, patch), { duplicate: true, goal });
+  assert.deepEqual(await reopened.updateGoalIfRevision("stale", "recG", 1, { urgencyManual: 99 }), { conflict: true, goal });
+  assert.deepEqual(await reopened.listGoals(), [goal]);
+  assert.equal(writes, 1);
+});
+
+test("both ports reconcile failed and lost goal updates, then retry exactly once", async () => {
+  const { port: sdk, actor } = await setup();
+  const memory = createMemoryPort({ goals: await sdk.listGoals() });
+  const args = { goalId: "recG", operationKey: "adjust", expectedRevision: 1, importanceManual: 0, urgencyManual: 50 };
+  for (const port of [memory, sdk]) {
+    port.faults.failNextBeforeCommit = true;
+    assert.equal((await updateGoalPriority(port, actor, args)).status, "unknown");
+    assert.equal((await reconcile(port, "adjust")).status, "not_committed");
+    port.faults.loseNextResponse = true;
+    assert.equal((await updateGoalPriority(port, actor, args)).status, "unknown");
+    const rec = await reconcile(port, "adjust");
+    assert.equal(rec.status, "duplicate");
+    assert.equal(rec.goal.revision, 2);
+    assert.deepEqual(await updateGoalPriority(port, actor, args), rec);
+    assert.deepEqual(await port.getGoal("recG"), rec.goal);
+  }
+});
+
+test("SDK goal update reports a conflicting writer seen on read-back", async () => {
+  const { port, f } = await setup();
+  const goals = f.tables.get("目标任务");
+  const set = goals.setRecord;
+  goals.setRecord = async (id, data) => {
+    await set(id, data);
+    await set(id, { fields: { [f.fid(goals, "last_operation_key")]: f.txt("other"), [f.fid(goals, "urgency_manual")]: 90 } });
+  };
+  const r = await port.updateGoalIfRevision("mine", "recG", 1, { urgencyManual: 0 });
+  assert.equal(r.conflict, true);
+  assert.equal(r.goal.urgencyManual, 90);
 });
 
 test("drag a goal: one block written in SDK shapes, read back, goal untouched", async () => {

@@ -5,13 +5,15 @@ import { loadManifest, manifestHash, canonicalize } from "../manifest-hash.mjs";
 const m = loadManifest();
 const tables = new Map(m.tables.map((t) => [t.logical, t]));
 
-test("F1 project keys are additive and the instance seed matches schema 0.2.0", () => {
-  assert.equal(m.schemaVersion, "0.2.0");
+test("F1 update keys are additive and the instance seed matches schema 0.2.1", () => {
+  assert.equal(m.schemaVersion, "0.2.1");
   assert.equal(tables.get("instance_settings").seed.find((r) => r.key === "schema_version").value, m.schemaVersion);
   assert.deepEqual(tables.get("stakeholders").fields.find((f) => f.logical === "business_id"),
     { logical: "business_id", type: "text", required: true, system: true });
-  assert.deepEqual(tables.get("projects").fields.find((f) => f.logical === "last_operation_key"),
-    { logical: "last_operation_key", type: "text", system: true, profile: "F1" });
+  for (const name of ["projects", "goals"]) {
+    assert.deepEqual(tables.get(name).fields.find((f) => f.logical === "last_operation_key"),
+      { logical: "last_operation_key", type: "text", system: true, profile: "F1" });
+  }
 });
 
 test("logical table and field names are unique and snake_case", () => {

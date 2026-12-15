@@ -10,13 +10,14 @@
 //                  local store if the SDK is unavailable.
 
 import { createMemoryPort } from "../../rules/src/memory-port.js";
-import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, joinWorkspace, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
-import { canReadGoal, canCreateProject, redactBlockForViewer } from "../../rules/src/policy.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, updateGoalPriority, joinWorkspace, createProject, updateProjectInputs, pinProject, unpinProject, addStakeholder } from "../../rules/src/commands.js";
+import { canReadGoal, canScheduleGoal, canCreateProject, redactBlockForViewer } from "../../rules/src/policy.js";
 import { scoreGoal, compareGoals } from "../../rules/src/priority.js";
 import { BUCKETS } from "../../rules/src/period-shift.js";
 import { addDays, DEFAULT_TIMEZONE, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } from "./slots.js";
 import { BUCKET_LABELS, createGoalDetails, createBucketSection } from "./goal-card.js";
+import { createQuadrantMatrix, appendPriorityControl } from "./quadrant.js";
 import { createProjectCard, rankProjects } from "./project-card.js";
 import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
@@ -33,6 +34,7 @@ let today = wallParts(Date.now(), TZ).date;
 let viewMonday = weekDays(today)[0];
 let actorKey = "alice";
 let goalView = "board";
+let goalUpdatesAvailable = true;
 const views = { workbench: renderWorkbench, projects: renderProjects };
 let currentView = "workbench";
 let renderVersion = 0;
@@ -145,9 +147,15 @@ function setupGoalsToggle() {
   $("#goalsToggle").onclick = () => setGoalsCollapsed(!$("#goalBody").hidden);
 }
 
-function renderGoals(goals) {
-  const visible = goals.filter((g) => !g.archived && canReadGoal(actor(), g, null))
-    .map((g) => ({ ...g, ...scoreGoal(g) }));
+function saveGoalPriority(goal, values, viewerId) {
+  const input = { ...values, goalId: goal.id, expectedRevision: goal.revision, operationKey: newKey("priority") };
+  return runCardAction(`调整优先级「${goal.title}」`, updateGoalPriority, input, viewerId);
+}
+
+function renderGoals(goals, projects) {
+  const viewer = actor();
+  const projectById = new Map(projects.map((p) => [p.id, p]));
+  const visible = goals.filter((g) => !g.archived && canReadGoal(viewer, g, projectById.get(g.projectId)));
   const list = $("#goalList");
   list.replaceChildren();
   const card = (g) => {
@@ -160,6 +168,9 @@ function renderGoals(goals) {
     btn.textContent = "安排…";
     btn.onclick = () => openForm(g);
     el.append(btn);
+    if (goalView === "priority" && goalUpdatesAvailable && canScheduleGoal(viewer, g, projectById.get(g.projectId))) {
+      appendPriorityControl(document, el, g, (values) => saveGoalPriority(g, values, viewer.userId));
+    }
     el.addEventListener("dragstart", (e) => {
       e.dataTransfer.setData(GOAL_MIME, g.id);
       e.dataTransfer.setData("text/plain", g.title);
@@ -167,18 +178,20 @@ function renderGoals(goals) {
     });
     return el;
   };
-  if (goalView === "board") {
-    for (const b of BUCKETS) {
-      const items = visible.filter((g) => (g.bucket || "inbox") === b).sort(compareGoals);
-      if (!items.length) continue;
-      const sec = createBucketSection(document, b);
-      items.forEach((g) => sec.append(card(g)));
-      list.append(sec);
-    }
-  } else {
-    visible.sort(compareGoals).forEach((g) => list.append(card(g)));
-  }
   $("#newGoal").hidden = !canCreateGoals();
+  if (goalView === "priority") {
+    if (!goalUpdatesAvailable && canCreateGoals()) list.append("请先升级数据表，再调整优先级。");
+    list.append(createQuadrantMatrix(document, visible, { renderCard: card }));
+    return;
+  }
+  const scored = visible.map((g) => ({ ...g, ...scoreGoal(g) }));
+  for (const b of BUCKETS) {
+    const items = scored.filter((g) => (g.bucket || "inbox") === b).sort(compareGoals);
+    if (!items.length) continue;
+    const sec = createBucketSection(document, b);
+    items.forEach((g) => sec.append(card(g)));
+    list.append(sec);
+  }
   if (!visible.length) {
     list.textContent = canCreateGoals()
       ? "还没有你能看到的目标。在上面输入一个目标名称并点“添加”，它就会出现在这里，然后可以拖进日历。"
@@ -346,9 +359,11 @@ $("#scheduleForm").addEventListener("submit", async (e) => {
 });
 
 async function renderWorkbench(version) {
-  const [goals, blocks] = await Promise.all([port.listGoals(), port.listTimeBlocks()]);
+  const [goals, blocks, projects] = await Promise.all([
+    port.listGoals(), port.listTimeBlocks(), goalView === "priority" ? port.listProjects() : [],
+  ]);
   if (version !== renderVersion) return;
-  renderGoals(goals);
+  renderGoals(goals, projects);
   renderCalendar(blocks);
   closeStaleMenu(blocks);
 }
@@ -361,7 +376,8 @@ const projectActions = {
   addStakeholder: ["添加相关人", addStakeholder],
 };
 
-const projectErrors = {
+const cardErrors = {
+  invalid_priority: "请填写 0 到 100 的整数", goal_not_found_or_archived: "目标不存在或已归档",
   forbidden: "没有操作权限", project_not_found: "项目不存在", empty_title: "请填写项目名称",
   title_too_long: "项目名称最多 200 字", invalid_score: "分值应在 0 到 100 之间",
   invalid_due_date: "截止日期无效", invalid_next_review: "复盘日期无效", invalid_attention_state: "关注状态无效",
@@ -374,16 +390,20 @@ function runProjectAction(action, values, project) {
   const [label, command] = projectActions[action];
   const operationKey = newKey(action);
   const input = { ...values, operationKey, projectId: project?.id, expectedRevision: project?.revision };
-  const viewerId = actor().userId;
-  return runCommand(`${label}「${project?.title || values.title}」`, async () => {
+  return runCardAction(`${label}「${project?.title || values.title}」`, command, input, actor().userId);
+}
+
+function runCardAction(label, command, input, viewerId) {
+  const { operationKey } = input;
+  return runCommand(label, async () => {
     if (actor().userId !== viewerId) return { status: "rejected", operationKey, reason: "身份已切换" };
     try {
       const r = await command(port, actor(), input);
       if (r.status === "unknown") return { ...r, reason: "请先对账" };
-      if (r.status === "rejected") return { ...r, reason: projectErrors[r.reason] || "请检查输入后重试" };
+      if (r.status === "rejected") return { ...r, reason: cardErrors[r.reason] || "请检查输入后重试" };
       return r;
     } catch {
-      return { status: "rejected", operationKey, reason: "无法读取项目数据，请刷新后重试" };
+      return { status: "rejected", operationKey, reason: "无法读取数据，请刷新后重试" };
     }
   });
 }
@@ -484,6 +504,7 @@ async function connectBase() {
   }
   const p = createBaseSdkPort(bitable.base, { callTimeoutMs: 8000, onStep: ({ what, ok }) => { if (ok) $("#dataTag").textContent = `连接中：${what} ✓`; } });
   const s = await p.loadSchema();
+  goalUpdatesAvailable = s.goals.fields.has("last_operation_key");
   TZ = p.timezone;
   today = wallParts(Date.now(), TZ).date;
   viewMonday = weekDays(today)[0];

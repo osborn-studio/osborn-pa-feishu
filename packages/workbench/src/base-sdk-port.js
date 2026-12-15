@@ -202,9 +202,16 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     nextTouchpoint: readTimestamp(c.next_touchpoint),
   }, tz);
 
+  function priorityValues(p) {
+    const values = {};
+    if ("importanceManual" in p) values.importance_manual = p.importanceManual;
+    if ("urgencyManual" in p) values.urgency_manual = p.urgencyManual;
+    return values;
+  }
+
   const writeDate = (date) => date ? wallToInstant(`${date}T00:00`, tz) : null;
   function projectValues(p) {
-    const values = {};
+    const values = priorityValues(p);
     const names = {
       title: "title", outcomeText: "outcome_text", importanceReason: "importance_reason",
       urgencyReason: "urgency_reason", pinReason: "pin_reason",
@@ -216,8 +223,6 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     for (const [key, name] of Object.entries(selects)) {
       if (key in p) values[name] = p[key] ? selectValue("projects", name, p[key]) : null;
     }
-    if ("importanceManual" in p) values.importance_manual = p.importanceManual;
-    if ("urgencyManual" in p) values.urgency_manual = p.urgencyManual;
     if ("reviewCadenceDays" in p) values.review_cadence_days = p.reviewCadenceDays;
     if ("dueDate" in p) values.due_date = writeDate(p.dueDate);
     if ("nextReview" in p) values.next_review = writeDate(p.nextReview);
@@ -286,6 +291,29 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     return maybeLoseResponse({ created: record.id === id, [kind]: record });
   }
 
+  // Check the last key before the revision so a lost response can be retried.
+  function revisionWriter(table, kind, decode, patchValues) {
+    return async (operationKey, id, expectedRevision, patch) => {
+      maybeFailBeforeCommit();
+      const read = async () => (await scan(table)).find((r) => r.recordId === id);
+      const row = await read();
+      if (!row) throw new Error(`${kind} not found: ${id}`);
+      const current = decode(row);
+      if (readText(row.cells.last_operation_key) === operationKey) return maybeLoseResponse({ duplicate: true, [kind]: current });
+      if (current.revision !== expectedRevision) return { conflict: true, [kind]: current };
+      const data = encode(table, {
+        ...patchValues(patch), revision: current.revision + 1, last_operation_key: writeText(operationKey),
+      });
+      await sdkWrite(() => schema[table].table.setRecord(id, data));
+      const after = await sdkWrite(read);
+      const updated = after && decode(after);
+      if (!updated || readText(after.cells.last_operation_key) !== operationKey || updated.revision !== current.revision + 1) {
+        return { conflict: true, [kind]: updated };
+      }
+      return maybeLoseResponse({ duplicate: false, [kind]: updated });
+    };
+  }
+
   return {
     kind: "base-sdk",
     get timezone() { return tz || DEFAULT_TIMEZONE; },
@@ -332,25 +360,8 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
         };
       });
     },
-    async updateProjectIfRevision(operationKey, id, expectedRevision, patch) {
-      maybeFailBeforeCommit();
-      const read = async () => (await scan("projects")).find((r) => r.recordId === id);
-      const row = await read();
-      if (!row) throw new Error(`project not found: ${id}`);
-      const project = toProject(row);
-      if (readText(row.cells.last_operation_key) === operationKey) return maybeLoseResponse({ duplicate: true, project });
-      if (project.revision !== expectedRevision) return { conflict: true, project };
-      const data = encode("projects", {
-        ...projectValues(patch), revision: project.revision + 1, last_operation_key: writeText(operationKey),
-      });
-      await sdkWrite(() => schema.projects.table.setRecord(id, data));
-      const after = await sdkWrite(read);
-      const updated = after && toProject(after);
-      if (!updated || readText(after.cells.last_operation_key) !== operationKey || updated.revision !== project.revision + 1) {
-        return { conflict: true, project: updated };
-      }
-      return maybeLoseResponse({ duplicate: false, project: updated });
-    },
+    updateProjectIfRevision: revisionWriter("projects", "project", toProject, projectValues),
+    updateGoalIfRevision: revisionWriter("goals", "goal", toGoal, priorityValues),
     async listGoals() { return (await scan("goals")).map(toGoal); },
     async getTimeBlock(id) { return (await scan("timeBlocks")).map(toBlock).find((b) => b.id === id); },
     async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity } = {}) {
@@ -366,6 +377,8 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
       const updated = rows.find((b) => b.lastOperationKey === operationKey);
       const block = created || updated;
       if (block) return { block };
+      const goal = (await scan("goals")).find((r) => readText(r.cells.last_operation_key) === operationKey);
+      if (goal) return { goal: toGoal(goal) };
       const projects = await scan("projects");
       const update = projects.find((r) => readText(r.cells.last_operation_key) === operationKey);
       if (update) return { project: toProject(update) };

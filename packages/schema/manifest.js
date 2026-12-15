@@ -3,7 +3,7 @@ export const MANIFEST = {
   "manifestVersion": 1,
   "product": "osborn-pa-feishu",
   "productVersion": "0.1.0",
-  "schemaVersion": "0.2.0",
+  "schemaVersion": "0.2.1",
   "ruleVersions": [
     "project-priority@1",
     "goal-priority@1",
@@ -65,7 +65,7 @@ export const MANIFEST = {
         },
         {
           "key": "schema_version",
-          "value": "0.2.0"
+          "value": "0.2.1"
         },
         {
           "key": "timezone",
@@ -443,6 +443,12 @@ export const MANIFEST = {
           "logical": "sample_key",
           "type": "text",
           "system": true
+        },
+        {
+          "logical": "last_operation_key",
+          "type": "text",
+          "system": true,
+          "profile": "F1"
         },
         {
           "logical": "revision",

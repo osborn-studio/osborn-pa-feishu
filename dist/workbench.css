@@ -54,6 +54,35 @@ button:disabled { cursor: default; opacity: .6; }
 .goal .meta { font-size: 11px; color: var(--muted); }
 .goal .tier { font-weight: 600; font-size: 11px; padding: 0 4px; border-radius: 4px; background: var(--accent-soft); }
 .goal button { font-size: 12px; padding: 2px 6px; }
+
+/* Leave space for two cards side by side without changing the board width. */
+@media (min-width: 861px) {
+  .layout:has(.quadrantMatrix) { grid-template-columns: minmax(0, 1fr) clamp(380px, 40vw, 480px); }
+}
+.quadrantMatrix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; overflow-wrap: anywhere; }
+.quadrantCell { background: var(--bg); border-radius: 6px; padding: 8px; }
+.quadrantCell h2 { color: var(--block-ink); font-size: 14px; margin: 0; }
+.quadrantHint, .quadrantEmpty { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+.quadrantEmpty { text-align: center; padding: 8px 0; margin: 0; }
+.quadrantCell .goal, .priorityForm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.quadrantCell .goal { margin: 0; align-items: start; }
+.quadrantCell .goal + .goal { margin-top: 6px; }
+.quadrantCell .goal > :first-child, .quadrantCell .goal > button:only-of-type,
+.priorityForm, .priorityForm label:first-child, .priorityForm button { grid-column: 1 / -1; }
+.quadrantCell .meta { margin-top: 2px; }
+.quadrantCell button, .priorityForm input, .priorityForm select { min-height: 32px; }
+.priorityForm { border-top: 1px solid var(--line); padding-top: 6px; cursor: default; }
+.priorityForm label { display: grid; gap: 2px; min-width: 0; color: var(--muted); font-size: 12px; }
+.priorityForm input, .priorityForm select { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; background: var(--panel); color: var(--ink); font-size: 14px; }
+.priorityForm button { background: var(--accent-soft); border-color: var(--accent); color: var(--block-ink); font-weight: 600; }
+@media (max-width: 560px) {
+  .quadrantCell button, .priorityForm input, .priorityForm select { min-height: 40px; }
+  .priorityForm input, .priorityForm select { font-size: 16px; }
+}
+@media (max-width: 480px) {
+  .quadrantMatrix { grid-template-columns: minmax(0, 1fr); }
+}
+
 .log { margin: 0 16px 16px; padding: 8px 12px; }
 .log h2 { font-size: 13px; margin: 0 0 4px; color: var(--muted); }
 .log ol { margin: 0; padding-left: 18px; font-size: 12px; max-height: 160px; overflow: auto; }

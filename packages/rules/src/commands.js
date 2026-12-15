@@ -47,6 +47,9 @@ function receipt(status, extra = {}) {
   return { contract: COMMAND_CONTRACT_VERSION, policy: POLICY_VERSION, status, ...extra };
 }
 
+const reject = (operationKey, reason) => receipt("rejected", { operationKey, reason });
+const validScore = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
+
 async function guard(port, operationKey, fn) {
   try {
     return await fn();
@@ -54,6 +57,14 @@ async function guard(port, operationKey, fn) {
     if (err instanceof OutcomeUnknownError) return receipt("unknown", { operationKey, reason: err.message });
     throw err;
   }
+}
+
+async function schedulableGoal(port, actor, goalId) {
+  const goal = await port.getGoal(goalId);
+  if (!goal || goal.archived) return { reason: "goal_not_found_or_archived" };
+  const project = goal.projectId ? await port.getProject(goal.projectId) : null;
+  if (!canScheduleGoal(actor, goal, project)) return { reason: "forbidden" };
+  return { goal };
 }
 
 /**
@@ -66,10 +77,8 @@ export async function scheduleGoal(port, actor, { goalId, startMs, endMs, operat
   if (!operationKey) return receipt("rejected", { reason: "operation_key_required" });
   const timeError = validateTimeRange({ startMs, endMs });
   if (timeError) return receipt("rejected", { operationKey, reason: timeError });
-  const goal = await port.getGoal(goalId);
-  if (!goal || goal.archived) return receipt("rejected", { operationKey, reason: "goal_not_found_or_archived" });
-  const project = goal.projectId ? await port.getProject(goal.projectId) : null;
-  if (!canScheduleGoal(actor, goal, project)) return receipt("rejected", { operationKey, reason: "forbidden" });
+  const { goal, reason } = await schedulableGoal(port, actor, goalId);
+  if (reason) return reject(operationKey, reason);
   return guard(port, operationKey, async () => {
     const result = await port.createTimeBlockOnce(operationKey, {
       title: goal.title, goalId: goal.id, projectId: goal.projectId ?? null,
@@ -77,6 +86,21 @@ export async function scheduleGoal(port, actor, { goalId, startMs, endMs, operat
       timezone: timezone || "Asia/Shanghai", state: "planned", source: actor.source || "workbench",
     });
     return receipt(result.created ? "committed" : "duplicate", { operationKey, block: result.block });
+  });
+}
+
+export async function updateGoalPriority(port, actor, { goalId, importanceManual, urgencyManual, expectedRevision, operationKey }) {
+  if (!operationKey) return reject(operationKey, "operation_key_required");
+  if (!Number.isInteger(expectedRevision)) return reject(operationKey, "expected_revision_required");
+  if (![importanceManual, urgencyManual].every((v) => Number.isInteger(v) && validScore(v))) {
+    return reject(operationKey, "invalid_priority");
+  }
+  const { reason } = await schedulableGoal(port, actor, goalId);
+  if (reason) return reject(operationKey, reason);
+  return guard(port, operationKey, async () => {
+    const result = await port.updateGoalIfRevision(operationKey, goalId, expectedRevision, { importanceManual, urgencyManual });
+    if (result.conflict) return receipt("conflict", { operationKey, current: result.goal });
+    return receipt(result.duplicate ? "duplicate" : "committed", { operationKey, goal: result.goal });
   });
 }
 
@@ -158,8 +182,6 @@ async function updateBlock(port, actor, { blockId, expectedRevision, operationKe
 }
 
 const validDate = (v) => v === null || (typeof v === "string" && toLocalDate(v) === v);
-const validScore = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
-const reject = (operationKey, reason) => receipt("rejected", { operationKey, reason });
 
 export async function createProject(port, actor, { operationKey, title, dueDate = null }) {
   if (!operationKey) return reject(operationKey, "operation_key_required");

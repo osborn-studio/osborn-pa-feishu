@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal } from "../src/commands.js";
+import { scheduleGoal, rescheduleBlock, cancelBlock, completeBlock, reconcile, createGoal, updateGoalPriority } from "../src/commands.js";
 import { createMemoryPort } from "../src/memory-port.js";
 import { redactBlockForViewer } from "../src/policy.js";
 
@@ -17,6 +17,59 @@ const alice = { userId: "u_alice", role: "member", projectIds: ["p1"] };
 const bob = { userId: "u_bob", role: "member", projectIds: ["p1"] };
 const guest = { userId: "u_guest", role: "guest" };
 const admin = { userId: "u_admin", role: "admin" };
+const priority = { goalId: "g1", importanceManual: 0, urgencyManual: 100, expectedRevision: 1, operationKey: "priority-1" };
+
+test("goal priority requires two integer scores, the displayed revision and an operation key", async () => {
+  const port = createMemoryPort(seed());
+  for (const field of ["importanceManual", "urgencyManual"]) {
+    for (const bad of [-1, 101, 49.5, NaN, Infinity, "50", null, undefined]) {
+      const r = await updateGoalPriority(port, alice, { ...priority, [field]: bad });
+      assert.equal(r.status, "rejected");
+      assert.equal(r.reason, "invalid_priority");
+    }
+  }
+  for (const [patch, reason] of [
+    [{ expectedRevision: undefined }, "expected_revision_required"], [{ operationKey: "" }, "operation_key_required"],
+    [{ goalId: "missing" }, "goal_not_found_or_archived"], [{ goalId: "g3" }, "goal_not_found_or_archived"],
+  ]) {
+    assert.equal((await updateGoalPriority(port, alice, { ...priority, ...patch })).reason, reason);
+  }
+  assert.equal(port.log.length, 0);
+});
+
+test("goal priority uses scheduling permissions and only patches the two scores", async () => {
+  const port = createMemoryPort(seed());
+  for (const viewer of [bob, guest, { ...alice, role: "guest" }]) {
+    const denied = await updateGoalPriority(port, viewer, priority);
+    assert.equal(denied.status, "rejected");
+    assert.equal(denied.reason, "forbidden");
+  }
+  const before = await port.getGoal("g1");
+  const lead = { ...bob, role: "project_admin", adminProjectIds: ["p1"] };
+  const r = await updateGoalPriority(port, lead, { ...priority, ownerId: "other", title: "忽略" });
+  assert.equal(r.status, "committed");
+  assert.deepEqual(r.goal, { ...before, importanceManual: 0, urgencyManual: 100, revision: 2 });
+  assert.equal((await updateGoalPriority(port, lead, priority)).status, "duplicate");
+  const stale = await updateGoalPriority(port, alice, { ...priority, importanceManual: 85, operationKey: "stale" });
+  assert.equal(stale.status, "conflict");
+  assert.deepEqual(stale.current, r.goal);
+  assert.equal(port.log.length, 1);
+});
+
+test("memory goal updates survive a reload and a stale tab cannot overwrite them", async () => {
+  let saved;
+  const store = { load: () => saved, save: (s) => { saved = s; } };
+  const first = createMemoryPort(seed(), { store });
+  const other = createMemoryPort(seed(), { store });
+  const patch = { importanceManual: 85, urgencyManual: 40 };
+  const goal = { ...await first.getGoal("g1"), ...patch, revision: 2 };
+  assert.deepEqual(await first.updateGoalIfRevision("key", "g1", 1, patch), { duplicate: false, goal });
+  assert.deepEqual(await other.updateGoalIfRevision("stale", "g1", 1, priority), { conflict: true, goal });
+  const reopened = createMemoryPort({}, { store });
+  assert.deepEqual(await reopened.updateGoalIfRevision("key", "g1", 1, patch), { duplicate: true, goal });
+  assert.deepEqual((await reconcile(reopened, "key")).goal, goal);
+  assert.deepEqual(await first.getGoal("g1"), goal);
+});
 
 test("Q06: drag goal to 09:00 then again to 11:00 → two blocks, goal untouched", async () => {
   const port = createMemoryPort(seed());
