@@ -20,7 +20,7 @@
 | 封面 700×436 | `assets/cover-700x436.png` | ✅ 上架版边栏界面截图，合成数据 |
 | 详情图 5 张 1160×640 | `assets/detail-*.png` | ✅ 用上架版边栏界面重截（P5） |
 | 帮助文档 | [user-guide.md](user-guide.md) | ✅ 草稿；首次安装一节依赖下面的产品缺口 |
-| 用户协议、隐私政策 | [user-agreement.md](user-agreement.md)、[privacy-policy.md](privacy-policy.md) | ✅ 主体、联系方式、管辖法院已填；日期暂写 2026-11-05，提交时按实际生效日更新 |
+| 用户协议、隐私政策 | [user-agreement.md](user-agreement.md)、[privacy-policy.md](privacy-policy.md) | ✅ 主体、联系方式、管辖法院已填；更新和生效日期为 2026-12-11（提交上架审核当天） |
 | 定价 | 免费 | ✅ |
 | 普通用户界面不显示调试功能 | 视图插件 0.0.5 | ✅ 已发布 |
 

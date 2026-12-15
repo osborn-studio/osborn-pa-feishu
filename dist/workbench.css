@@ -1,0 +1,94 @@
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #1d2330; --muted: #667085; --line: #e3e6eb;
+  --accent: #2f6fde; --accent-soft: #e6eefc; --ok: #1f8a52; --warn: #b7791f; --bad: #c2412d;
+  --block: #dbe8ff; --block-ink: #173a7a; --busy: #eceef2;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14171c; --panel: #1c2027; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2c323c;
+    --accent: #6f9bff; --accent-soft: #24304a; --block: #263a63; --block-ink: #d6e2ff; --busy: #2a2f38; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; }
+button, select, input { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.brand { display: flex; gap: 10px; align-items: baseline; }
+.tag { font-size: 12px; color: var(--warn); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.range { min-width: 120px; text-align: center; font-variant-numeric: tabular-nums; }
+.faults { position: relative; }
+.faults[open] > :not(summary) { display: block; margin-top: 4px; }
+.faults[open] > [hidden] { display: none; }
+.faults summary { cursor: pointer; color: var(--muted); }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; padding: 12px 16px; }
+.calendar, .goals, .log { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.grid { display: grid; grid-template-columns: 44px repeat(7, minmax(0, 1fr)); overflow-x: auto; }
+.dayHead { padding: 6px 4px; text-align: center; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+.dayHead.today { color: var(--accent); font-weight: 600; }
+.hours { position: relative; }
+.hourLabel { position: absolute; right: 4px; font-size: 11px; color: var(--muted); transform: translateY(-50%); }
+.day { position: relative; border-left: 1px solid var(--line); }
+.slot { height: 22px; border-bottom: 1px dashed var(--line); }
+.slot:nth-child(2n) { border-bottom-style: solid; }
+.slot.over { background: var(--accent-soft); }
+.block { position: absolute; left: 3px; right: 3px; border-radius: 5px; padding: 2px 5px; font-size: 12px; overflow: hidden; background: var(--block); color: var(--block-ink); border: 1px solid transparent; cursor: grab; }
+.block.busy { background: var(--busy); color: var(--muted); cursor: default; }
+.block.cancelled { text-decoration: line-through; opacity: .55; }
+.block.done { border-color: var(--ok); }
+.block.pending { opacity: .6; border: 1px dashed var(--block-ink); }
+.block small { display: block; opacity: .75; }
+.goals { padding: 10px; max-height: calc(100vh - 140px); overflow: auto; }
+.tabs { display: flex; gap: 6px; margin-bottom: 6px; }
+.tabs [aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.hint { font-size: 12px; color: var(--muted); margin: 4px 0 8px; }
+.bucket h4 { margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
+.goal { display: flex; justify-content: space-between; gap: 6px; align-items: center; padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: grab; }
+.goal .meta { font-size: 11px; color: var(--muted); }
+.goal .tier { font-weight: 600; font-size: 11px; padding: 0 4px; border-radius: 4px; background: var(--accent-soft); }
+.goal button { font-size: 12px; padding: 2px 6px; }
+.log { margin: 0 16px 16px; padding: 8px 12px; }
+.log h2 { font-size: 13px; margin: 0 0 4px; color: var(--muted); }
+.log ol { margin: 0; padding-left: 18px; font-size: 12px; max-height: 160px; overflow: auto; }
+.st-committed { color: var(--ok); } .st-duplicate { color: var(--accent); } .st-conflict, .st-unknown { color: var(--warn); } .st-rejected { color: var(--bad); }
+.log button { font-size: 11px; padding: 0 6px; margin-left: 6px; }
+dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+dialog label { display: block; margin: 6px 0; }
+.formError { color: var(--bad); min-height: 1em; font-size: 12px; }
+.popover { position: fixed; z-index: 10; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: flex; gap: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+.newgoal { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
+.newgoal input[name=title] { flex: 1 1 140px; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+.newgoal select { padding: 3px 4px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+.newgoal label { font-size: 12px; color: var(--muted); }
+.faults[hidden] { display: none; }
+.notice { margin: 12px 16px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.notice h2 { font-size: 16px; margin: 0 0 6px; }
+.notice p { margin: 0 0 8px; }
+.notice button { font-weight: 600; }
+.notice[hidden] { display: none; }
+.setupStatus, .setupDetail { color: var(--muted); font-size: 12px; }
+.layout[hidden], .log[hidden] { display: none; }
+.newgoal[hidden] { display: none; }
+.goalsToggle { display: none; margin-left: auto; }
+.goalBody[hidden] { display: none; }
+/* Narrow widths (the Base sidebar is ~400-700px): calendar first, goals below,
+   both on screen at once so a goal can still be dragged up into the calendar. */
+@media (max-width: 860px) {
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .bar { padding: 6px 8px; gap: 6px; }
+  .bar .tag { display: none; }
+  .notice { margin: 8px 8px 0; }
+  .layout { flex: 1 1 auto; min-height: 0; grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; padding: 8px; }
+  .layout.goalsCollapsed { grid-template-rows: minmax(0, 1fr) auto; }
+  .calendar { overflow: auto; }
+  .grid { overflow: visible; grid-template-columns: 36px repeat(7, minmax(0, 1fr)); }
+  .dayHead { z-index: 2; font-size: 11px; padding: 4px 1px; }
+  .goals { max-height: none; overflow: auto; }
+  .goalsToggle { display: inline-block; }
+  .goals .hint { display: none; }
+  .log { flex: none; margin: 0 8px 8px; padding: 4px 8px; }
+  .log ol { max-height: 3.4em; }
+}
+
