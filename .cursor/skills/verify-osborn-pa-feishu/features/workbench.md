@@ -1,4 +1,4 @@
-# 排程：拖入、改期、表单安排、新建目标
+# 排程：拖入、改时间、表单安排、新建目标
 
 The 工作台: goals on the right (目标看板 / 轻重缓急), a Monday-first week
 calendar on the left (07:00-22:00, 30-minute slots, Asia/Shanghai), a 保存回执
@@ -8,11 +8,12 @@ other, plus quick-add.
 ## Sub-features
 
 - Drag a goal into a slot -> new 60-minute block (`workbench_drag`); the goal stays.
-- Drag an existing block to another slot -> reschedule, same duration.
+- Drag an existing block to another slot -> reschedule, same duration; receipt 改时间…已保存 (called 改期 before 2e835cb).
 - `安排…` dialog (date, start, end) -> block (`workbench_form`); validation
-  (`end_not_after_start`), 取消, double submit reuses one operation key.
+  (结束时间要晚于开始时间; reasons are shown in Chinese since 2e835cb), 取消, double submit reuses one operation key.
 - 新建目标 form: title (required), bucket, 私有 checkbox.
-- 目标看板 (grouped by bucket) vs 轻重缓急 (flat, score descending); 上一周 / 下一周.
+- 目标看板 (grouped by bucket) vs 轻重缓急 (2x2 quadrant matrix since 75b3be8, see [planning.md](planning.md)); 上一周 / 下一周.
+- Goals the viewer may not schedule show 只读 and cannot be dragged or arranged (since 2e835cb).
 - 故障注入 -> 重置合成数据.
 
 ## How to get to it (user POV)

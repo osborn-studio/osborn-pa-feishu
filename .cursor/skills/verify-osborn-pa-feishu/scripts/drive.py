@@ -2,7 +2,8 @@
 """Drive mapped osborn-pa-feishu features against the server launch.sh started.
 
 Usage: drive.py [feature ...]   (default: all; features: see FEATURES below)
-`workbench`, `reliability`, `visibility`, `hosted`, `sidebar`, `base-mode` drive
+`workbench`, `reliability`, `visibility`, `hosted`, `sidebar`, `base-mode`, `views`,
+`projects`, `reviews`, `planning` drive
 the real pages in system Chrome via Playwright (HTML5 drag and drop, the
 dialog, the fault-injection menu); `tools` runs the repo's own CLIs.
 Evidence: $VERIFY_ROOT/evidence/<stamp>-<feature>/summary.json (+ screenshots).
@@ -187,8 +188,9 @@ def workbench(run):
         wed = pg.locator('.day').nth(2).locator('.block', has_text='完成试点方案初稿')
         r = act(pg, lambda: wed.drag_to(slot(pg, 4, 8)))
         moved = pg.locator('.day').nth(4).locator('.block', has_text='完成试点方案初稿')
-        run.check('drag a block inside the calendar -> Fri 11:00-12:00, duration kept, receipt 改期 已保存',
-                  '改期' in r and '已保存' in r and moved.count() == 1 and block_when(pg, moved.first)[1] == '11:00–12:00', r)
+        # Since 2e835cb the receipt calls a reschedule 改时间 (was 改期).
+        run.check('drag a block inside the calendar -> Fri 11:00-12:00, duration kept, receipt 改时间 已保存',
+                  '改时间' in r and '已保存' in r and moved.count() == 1 and block_when(pg, moved.first)[1] == '11:00–12:00', r)
         run.check('moving did not add a block (still 2 for g1)', len(goal_blocks(pg, 'g1')) == 2)
 
         # B4 form
@@ -209,8 +211,9 @@ def workbench(run):
         pg.locator('#scheduleForm input[name=start]').fill('15:00')
         pg.locator('#scheduleForm input[name=end]').fill('14:00')
         r = act(pg, lambda: pg.locator('#formSubmit').click())
-        run.check('end before start -> 被拒绝, error shown in the dialog, nothing stored',
-                  '被拒绝' in r and 'end_not_after_start' in pg.locator('#formError').inner_text()
+        # Since 2e835cb reasons are shown in Chinese (reasons.js), not as codes.
+        run.check('end before start -> 被拒绝, Chinese error shown in the dialog, nothing stored',
+                  '被拒绝' in r and '结束时间要晚于开始时间' in pg.locator('#formError').inner_text()
                   and pg.locator('#form').evaluate('d => d.open') and len(store(pg)['timeBlocks']) == n,
                   pg.locator('#formError').inner_text())
         # B7 cancel
@@ -247,9 +250,12 @@ def workbench(run):
         # views + navigation
         pg.get_by_role('tab', name='轻重缓急').click()
         pg.wait_for_timeout(400)
-        scores = [int(re.search(r'分 (\d+)', t).group(1)) for t in pg.locator('.goal .meta').all_inner_texts()]
-        run.check('轻重缓急 view: flat list (no bucket headings), highest score first',
-                  pg.locator('.bucket').count() == 0 and scores == sorted(scores, reverse=True) and len(scores) >= 8, scores)
+        # Since 75b3be8 轻重缓急 is a 2x2 quadrant matrix instead of a flat score list.
+        cells = quadrant_cells(pg)
+        shown = titles_of(pg)
+        run.check('轻重缓急 view: 2x2 quadrant matrix (no bucket headings), every visible goal in exactly one cell',
+                  pg.locator('.bucket').count() == 0 and [c[0] for c in cells] == QUADRANT_HEADINGS
+                  and sorted(t for c in cells for t in c[1]) == sorted(shown) and len(shown) >= 6, cells)
         pg.get_by_role('tab', name='目标看板').click()
         pg.wait_for_timeout(400)
         run.check('目标看板 view groups goals under bucket headings', pg.locator('.bucket h4').count() >= 3)
@@ -348,17 +354,33 @@ def reliability(run):
                   block_when(pg, moved))
         t2.close()
 
-        # C8 faults do not leak into the next operation
+        # C8 faults do not leak into the next operation.
+        # Since 2e835cb a goal the viewer may not schedule is shown 只读 and is not
+        # draggable, so no command runs and the armed fault stays armed for the next save.
         reset_data(pg)
         open_faults(pg)
         pg.locator('#lose').check()
         seed_g5 = len(goal_blocks(pg, 'g5'))  # 周航's seed block tb_2 belongs to g5
-        r1 = act(pg, lambda: goal_card(pg, '评审定价假设').drag_to(slot(pg, 2, 4)))
-        run.check('dropping someone else\'s goal as 林晓 -> 被拒绝 (forbidden), nothing stored',
-                  '被拒绝' in r1 and 'forbidden' in r1 and len(goal_blocks(pg, 'g5')) == seed_g5, r1)
-        run.check('the armed fault was consumed by the rejected command', not pg.locator('#lose').is_checked())
+        other = pg.locator('.goal[data-goal-id=g5]')
+        run.check("林晓 cannot schedule 周航's goal: 评审定价假设 is 只读, not draggable, no 安排…",
+                  other.count() == 1 and '只读' in other.inner_text() and other.get_attribute('draggable') != 'true'
+                  and other.get_by_role('button', name='安排…').count() == 0, other.inner_text() if other.count() else 'missing')
+        try:
+            other.drag_to(slot(pg, 2, 4), timeout=5000)
+        except Exception:
+            pass  # a card that cannot be dragged is the expected outcome
+        pg.wait_for_timeout(800)
+        run.check('trying to drag it stores nothing and writes no receipt',
+                  len(goal_blocks(pg, 'g5')) == seed_g5 and receipts(pg) == [], (goal_blocks(pg, 'g5'), receipts(pg)[:2]))
+        run.check('no command ran, so the armed fault is still armed for the next save', pg.locator('#lose').is_checked())
         r2 = act(pg, lambda: pg.locator('.block[data-block-id=tb_1]').drag_to(slot(pg, 3, 6)))
-        run.check('next operation (move own block) -> 已保存, not 结果待确认', '已保存' in r2 and '待确认' not in r2, r2)
+        run.check('the next save (move own block) gets the fault -> 结果待确认, fault consumed',
+                  '结果待确认' in r2 and not pg.locator('#lose').is_checked(), r2)
+        card = pg.locator('#log li[data-status=unknown]').first
+        r3 = act(pg, lambda: card.get_by_role('button', name='用同一键重试').click())
+        tb = next(b for b in store(pg)['timeBlocks'] if b['id'] == 'tb_1')
+        run.check('same-key retry settles it: 已存在, block moved once, still 2 blocks',
+                  '已存在' in r3 and len(store(pg)['timeBlocks']) == 2 and tb['revision'] == 2, (r3, tb.get('revision')))
 
         # C9 move + lost response + retry
         reset_data(pg)
@@ -400,8 +422,11 @@ def visibility(run):
         shot(run, pg, '01-bob.png')
 
         pick_actor(pg, 'guest')
-        run.check('访客: 当前身份没有可见目标 message, no quick-add form',
-                  '当前身份没有可见目标（不是加载失败）' in pg.locator('#goalList').inner_text() and not pg.locator('#newGoal').is_visible())
+        # Since 2e835cb the guest message is 访客只能查看共享给你的内容, plus the hidden-goal count.
+        guest_text = pg.locator('#goalList').inner_text()
+        run.check('访客: 访客只能查看共享给你的内容 + 有 6 个目标你没有查看权限, no goals, no quick-add form',
+                  '访客只能查看共享给你的内容' in guest_text and '有 6 个目标你没有查看权限' in guest_text
+                  and pg.locator('.goal').count() == 0 and not pg.locator('#newGoal').is_visible(), guest_text)
 
         pick_actor(pg, 'admin')
         titles = pg.locator('.goal .title').all_inner_texts()
@@ -455,8 +480,10 @@ def _expect_not_connected(run, br, url, label, timeout_ms=120000):
     pg = br.page(br.context(), url, wait=None)
     pg.wait_for_function('() => document.querySelector("#dataTag").textContent === "未连接"', timeout=timeout_ms)
     msg = pg.locator('#goalList').inner_text()
-    run.check(f'{label}: outside a Base it shows 未连接 and says it will not use local sample data',
-              '不会改用本地样例数据' in msg, msg)
+    # Since 2e835cb the message is 连接失败，请在多维表格插件中打开工作台。; the no-fallback
+    # guarantee is still proven by the next check (no seeded data, no local store).
+    run.check(f'{label}: outside a Base it shows 未连接 and says to open it inside a Base plugin',
+              '连接失败' in msg and '请在多维表格插件中打开工作台' in msg, msg)
     run.check(f'{label}: no seeded goals, calendar blocks or local store were created',
               pg.locator('.goal').count() == 0 and pg.locator('.block').count() == 0
               and pg.evaluate(f'localStorage.getItem("{STORE_KEY}")') is None)
@@ -579,8 +606,599 @@ def tools(run):
               '; needs a user-authorized test Base', blocked=True)
 
 
+# ------------------------------------------------ F1 views (added 2026-12-16)
+
+from datetime import date, timedelta
+
+QUADRANT_HEADINGS = ['重要且紧急', '重要不紧急', '紧急不重要', '不重要不紧急']
+SH = ZoneInfo('Asia/Shanghai')
+
+
+def day_offset(n):
+    return (date.fromisoformat(TODAY) + timedelta(days=n)).isoformat()
+
+
+def local_time(ms):
+    return datetime.fromtimestamp(ms / 1000, SH).strftime('%H:%M')
+
+
+def titles_of(pg):
+    return pg.locator('#goalList .goal .title').all_inner_texts()
+
+
+def quadrant_cells(pg):
+    """[(heading without count, [goal titles])] of the 轻重缓急 matrix, in DOM order."""
+    return pg.locator('.quadrantCell').evaluate_all(
+        'els => els.map(e => [e.querySelector("h2").textContent.replace(/（\\d+）$/, ""), '
+        '[...e.querySelectorAll(".goal .title")].map(t => t.textContent)])')
+
+
+def open_view(pg, name):
+    pg.locator(f'.views button[aria-controls={name}]').click()
+    pg.wait_for_timeout(700)
+
+
+def pressed_view(pg):
+    return pg.locator('.views button[aria-pressed=true]').get_attribute('aria-controls')
+
+
+def reload_page(pg):
+    pg.reload()
+    pg.wait_for_selector('.views button[aria-controls=today]:not([disabled])')
+    pg.wait_for_timeout(1500)  # shiftOnOpen / generateOnOpen run after the first render
+
+
+def save_store(pg, st):
+    pg.evaluate(f's => localStorage.setItem("{STORE_KEY}", JSON.stringify(s))', st)
+
+
+def project_text(pg, pid):
+    return pg.locator(f'.projectCard[data-project-id="{pid}"]').inner_text()
+
+
+def project_cards(pg):
+    return pg.locator('.projectCard').evaluate_all(
+        'els => els.map(e => [e.dataset.projectId, e.querySelector("h2").textContent, '
+        'parseInt(e.querySelector(".projectScore").textContent), e.querySelector(".projectPriority").innerText.replace(/\\s+/g, " ")])')
+
+
+def open_details(card):
+    det = card.locator('.projectDetails')
+    if not det.evaluate('e => e.open'):
+        det.locator(':scope > summary').click()
+    return det
+
+
+def metric(pg, pid, name):
+    card = pg.locator(f'.projectCard[data-project-id="{pid}"]')
+    return card.locator('.projectMetrics div', has=pg.locator('dt', has_text=name)).locator('dd').inner_text()
+
+
+def wrapped_buttons(pg):
+    """Visible buttons whose label is drawn on more than one line."""
+    return pg.evaluate('''() => [...document.querySelectorAll("button")].filter(b => b.offsetParent !== null && !b.classList.contains("block")).map(b => {
+      const r = document.createRange(); r.selectNodeContents(b);
+      const lines = new Set([...r.getClientRects()].filter(x => x.height > 0).map(x => Math.round(x.top))).size;
+      return [b.textContent.trim(), lines];
+    }).filter(x => x[1] > 1)''')
+
+
+def views(run):
+    """今日 view, mobile default, the four view buttons, 390px button labels."""
+    br = Browser()
+    try:
+        ctx = br.context()
+        pg = br.page(ctx)
+        run.check('wide screen (>=768px) opens on 工作台; the four view buttons 今日/工作台/项目中心/复盘 are enabled',
+                  pressed_view(pg) == 'workbench'
+                  and pg.locator('.views button').all_inner_texts() == ['今日', '工作台', '项目中心', '复盘']
+                  and pg.locator('.views button:disabled').count() == 0, pressed_view(pg))
+        open_view(pg, 'today')
+        t = pg.locator('#today').inner_text()
+        _, m, dd = TODAY.split('-')
+        run.check('今日 shows today\'s date, 今日焦点 / 今日安排 / 待复盘 sections and hides the week controls',
+                  f'{int(m)}月{int(dd)}日' in t and all(s in t for s in ('今日焦点', '今日安排', '待复盘'))
+                  and not pg.locator('.weekControls').is_visible() and pressed_view(pg) == 'today', t[:300])
+        focus = pg.locator('.todayFocus .focusGoal')
+        run.check('今日焦点 is 林晓\'s own 今日 goal 完成试点方案初稿 (P0), not 周航\'s 评审定价假设',
+                  focus.count() == 1 and '完成试点方案初稿' in focus.inner_text() and '评审定价假设' not in pg.locator('.todayFocus').inner_text(),
+                  pg.locator('.todayFocus').inner_text())
+        run.check('今日安排: nothing today yet (seed blocks are on Tuesday), 其他成员今天有 0 段忙碌',
+                  '今天还没有安排。' in t and '其他成员今天有 0 段忙碌' in t, t[:400])
+        due = pg.locator('#today .reviewDue').inner_text()
+        run.check('待复盘 lists 新品试点 (next review 2 days ago, 逾期 2 天) with 记录复盘',
+                  '新品试点' in due and '逾期 2 天' in due and pg.locator('#today .reviewDue').get_by_role('button', name='记录复盘').count() == 1, due)
+        shot(run, pg, '01-today.png')
+
+        # schedule g1 today through 安排… on the focus row, then complete it from 今日
+        focus.get_by_role('button', name='安排…').click()
+        f = pg.locator('#scheduleForm')
+        f.locator('input[name=date]').fill(TODAY)
+        f.locator('input[name=start]').fill('13:00')
+        f.locator('input[name=end]').fill('14:00')
+        r = act(pg, lambda: pg.locator('#formSubmit').click())
+        pg.wait_for_timeout(500)
+        row = pg.locator('.todaySchedule li', has_text='完成试点方案初稿')
+        run.check('安排… from 今日焦点 -> 今日安排 lists 13:00–14:00 · 计划 with 改时间… / 完成 / 取消',
+                  '已保存' in r and row.count() == 1 and '13:00–14:00 · 计划' in row.inner_text()
+                  and [b for b in row.locator('button').all_inner_texts()] == ['改时间…', '完成', '取消'], (r, row.all_inner_texts()))
+        run.check('header counts 计划 1', '计划 1' in pg.locator('.todayHeader').inner_text(), pg.locator('.todayHeader').inner_text())
+        r = act(pg, lambda: row.get_by_role('button', name='完成').click())
+        pg.wait_for_timeout(500)
+        stored = [b for b in goal_blocks(pg, 'g1', states=('planned', 'done')) if b.get('source') == 'workbench_form']
+        run.check('完成 from 今日 -> receipt 完成 已保存, row shows 已完成 without action buttons, stored state done',
+                  '完成' in r and '已保存' in r and '已完成' in row.inner_text() and row.locator('button').count() == 0
+                  and len(stored) == 1 and stored[0]['state'] == 'done', (r, row.inner_text(), stored))
+
+        # focus pin: give 林晓 more 今日 goals through the store (synthetic), then 设为焦点
+        st = store(pg)
+        for g in st['goals']:
+            if g['id'] in ('g2', 'g3', 'g6'):
+                g['bucket'] = 'today'
+        save_store(pg, st)
+        reload_page(pg)
+        open_view(pg, 'today')
+        others = pg.locator('.todayFocus li:not(.focusGoal)')
+        run.check('other 今日 goals are listed under the focus, each with 设为焦点',
+                  others.count() == 3 and pg.locator('.todayFocus').get_by_role('button', name='设为焦点').count() == 3,
+                  pg.locator('.todayFocus').inner_text())
+        pg.locator('.todayFocus li', has_text='整理周复盘模板').get_by_role('button', name='设为焦点').click()
+        pg.wait_for_timeout(400)
+        run.check('设为焦点 moves 整理周复盘模板 to the top and offers 取消固定',
+                  '整理周复盘模板' in pg.locator('.todayFocus .focusGoal').inner_text()
+                  and pg.locator('.todayFocus').get_by_role('button', name='取消固定').count() == 1, pg.locator('.todayFocus').inner_text())
+        reload_page(pg)
+        open_view(pg, 'today')
+        run.check('the chosen focus survives a reload on the same day (stored per user and day)',
+                  '整理周复盘模板' in pg.locator('.todayFocus .focusGoal').inner_text()
+                  and pg.evaluate(f'localStorage.getItem("focus:u_alice:{TODAY}")') is not None, pg.locator('.todayFocus').inner_text())
+        pg.locator('.todayFocus').get_by_role('button', name='取消固定').click()
+        pg.wait_for_timeout(400)
+        run.check('取消固定 returns to the automatic focus 完成试点方案初稿',
+                  '完成试点方案初稿' in pg.locator('.todayFocus .focusGoal').inner_text(), pg.locator('.todayFocus').inner_text())
+
+        # mobile: default view and button labels at 390px
+        mctx = br.b.new_context(viewport={'width': 390, 'height': 844})
+        mp = br.page(mctx, wait=None)
+        mp.wait_for_selector('#today .todayView', timeout=30000)
+        mp.wait_for_timeout(500)
+        run.check('390px wide: 今日 is the default view, 工作台 hidden',
+                  pressed_view(mp) == 'today' and mp.locator('#today').is_visible() and not mp.locator('#workbench').is_visible(), pressed_view(mp))
+        problems = {}
+        for v in ('today', 'workbench', 'projects', 'reviews'):
+            open_view(mp, v)
+            if v == 'projects':
+                for det in mp.locator('.projectCard .projectDetails > summary').all():
+                    det.click()
+            w = wrapped_buttons(mp)
+            over = mp.evaluate('() => document.documentElement.scrollWidth - document.documentElement.clientWidth')
+            if w or over > 0:
+                problems[v] = (w, over)
+        run.check('390px: no button label wraps onto two lines and no horizontal overflow in any of the four views',
+                  not problems, problems)
+        shot(run, mp, '02-mobile-today.png')
+        run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
+    finally:
+        br.close()
+
+
+def projects(run):
+    """项目中心: 要事为先 scoring, pins with reasons, stakeholders, per-role permissions."""
+    br = Browser()
+    try:
+        ctx = br.context()
+        pg = br.page(ctx)
+        open_view(pg, 'projects')
+        cards = project_cards(pg)
+        run.check('项目中心 lists 林晓\'s 4 visible projects by score descending',
+                  [c[0] for c in cards] == ['p_launch', 'p_ops', 'p_support', 'p_library']
+                  and [c[2] for c in cards] == sorted((c[2] for c in cards), reverse=True), cards)
+        launch = project_text(pg, 'p_launch')
+        run.check('新品试点 card shows score, tier, quadrant and the score breakdown (截止压力, 复盘逾期压力, 相关人热度, 冷却, 动态紧急度)',
+                  all(s in launch for s in ('85 分', 'P0', '重要紧急', '截止压力', '复盘逾期压力', '相关人热度', '冷却', '动态紧急度'))
+                  and metric(pg, 'p_launch', '复盘逾期压力') == '6' and metric(pg, 'p_launch', '相关人热度').startswith('28'), launch)
+        support = project_text(pg, 'p_support')
+        run.check('seeded pin on 试用反馈回访 shows 已置顶：本周集中处理反馈 and 自动推算：不重要紧急 · P2; the card is 只读 for 林晓',
+                  '已置顶：本周集中处理反馈' in support and '自动推算：不重要紧急 · P2' in support and '只读' in support, support)
+        shot(run, pg, '01-projects.png')
+
+        np = pg.locator('#newProject')
+        np.locator('input[name=title]').fill('验证新项目')
+        r = act(pg, lambda: np.get_by_role('button', name='新建项目').click())
+        cards = project_cards(pg)
+        run.check('新建项目 -> receipt 已保存, card appears, stored with 林晓 as owner',
+                  '新建项目' in r and '已保存' in r and any(c[1] == '验证新项目' for c in cards)
+                  and next(p for p in store(pg)['projects'] if p['title'] == '验证新项目').get('ownerId') == 'u_alice', (r, cards))
+
+        # pin with reason
+        card = pg.locator('.projectCard[data-project-id=p_ops]')
+        det = open_details(card)
+        det.locator('.pinProject > summary').click()
+        pf = det.locator('.pinProject form')
+        pf.locator('select[name=tier]').select_option('P0')
+        run.check('置顶 cannot be submitted without a reason (button disabled)', pf.locator('button[type=submit]').is_disabled())
+        pf.locator('input[name=reason]').fill('验证置顶理由')
+        r = act(pg, lambda: pf.locator('button[type=submit]').click())
+        ops = project_text(pg, 'p_ops')
+        stored = next(p for p in store(pg)['projects'] if p['id'] == 'p_ops')
+        run.check('置顶 内部流程改进 to P0 with a reason -> 已保存, card shows P0 + 已置顶：验证置顶理由 + 自动推算：重要不紧急 · P2, score unchanged 56 分',
+                  '置顶' in r and '已保存' in r and '已置顶：验证置顶理由' in ops and '自动推算：重要不紧急 · P2' in ops and '56 分' in ops
+                  and stored.get('pinnedTier') == 'P0' and stored.get('pinReason') == '验证置顶理由', (r, ops[:200], stored.get('pinnedTier')))
+        card = pg.locator('.projectCard[data-project-id=p_ops]')
+        det = open_details(card)
+        r = act(pg, lambda: det.get_by_role('button', name='取消置顶').click())
+        ops = project_text(pg, 'p_ops')
+        stored = next(p for p in store(pg)['projects'] if p['id'] == 'p_ops')
+        run.check('取消置顶 -> 已保存, pin markers gone, tier back to the computed P2, stored pin cleared',
+                  '已保存' in r and '已置顶' not in ops and '自动推算' not in ops and ' P2 ' in f' {card_tier(pg, "p_ops")} '
+                  and not stored.get('pinnedTier') and not stored.get('pinReason'), (r, ops[:200]))
+
+        # stakeholder
+        before_heat = metric(pg, 'p_launch', '相关人热度')
+        card = pg.locator('.projectCard[data-project-id=p_launch]')
+        det = open_details(card)
+        det.locator('.addStakeholder > summary').click()
+        sf = det.locator('.addStakeholder form')
+        run.check('添加相关人 cannot be submitted empty (button disabled)', sf.locator('button[type=submit]').is_disabled())
+        sf.locator('input[name=label]').fill('验证相关人')
+        sf.locator('input[name=influence]').fill('80')
+        sf.locator('select[name=sentiment]').select_option('blocked')
+        r = act(pg, lambda: sf.locator('button[type=submit]').click())
+        launch = project_text(pg, 'p_launch')
+        run.check('添加相关人 (影响力 80, 受阻) -> 已保存, listed with 热度 24, 相关人 3, stored',
+                  '添加相关人' in r and '已保存' in r and '验证相关人' in launch and '影响力 80 · 受阻 · 热度 24' in launch
+                  and '相关人 3' in launch and any(s['label'] == '验证相关人' for s in store(pg)['stakeholders']), (r, launch[:400]))
+        run.check('相关人热度 stays capped at 28 after adding a stakeholder',
+                  before_heat.startswith('28') and metric(pg, 'p_launch', '相关人热度').startswith('28'), (before_heat, metric(pg, 'p_launch', '相关人热度')))
+
+        # adjust importance
+        card = pg.locator('.projectCard[data-project-id=p_launch]')
+        det = open_details(card)
+        det.locator('.updateProjectInputs > summary').click()
+        uf = det.locator('.updateProjectInputs form')
+        run.check('调整 form is prefilled with the stored inputs (重要性 88)', uf.locator('input[name=importanceManual]').input_value() == '88')
+        uf.locator('input[name=importanceManual]').fill('20')
+        r = act(pg, lambda: uf.locator('button[type=submit]').click())
+        cards = project_cards(pg)
+        stored = next(p for p in store(pg)['projects'] if p['id'] == 'p_launch')
+        run.check('调整 重要性 88 -> 20: 已保存, score drops from 85 and the card moves down, stored 20',
+                  '调整项目' in r and '已保存' in r and next(c[2] for c in cards if c[0] == 'p_launch') < 85
+                  and [c[0] for c in cards].index('p_launch') > 0 and stored.get('importanceManual') == 20
+                  and [c[2] for c in cards] == sorted((c[2] for c in cards), reverse=True), (r, cards))
+        shot(run, pg, '02-after-actions.png')
+
+        # permissions
+        pick_actor(pg, 'bob')
+        open_view(pg, 'projects') if pressed_view(pg) != 'projects' else None
+        cards = project_cards(pg)
+        run.check('周航 sees only his projects\' scope: 新品试点 (只读) and 试用反馈回访 (own, editable), not 内部流程改进 / 培训资料整理',
+                  sorted(c[0] for c in cards) == ['p_launch', 'p_support'] and '只读' in project_text(pg, 'p_launch')
+                  and open_details(pg.locator('.projectCard[data-project-id=p_launch]')).locator('.pinProject').count() == 0
+                  and open_details(pg.locator('.projectCard[data-project-id=p_support]')).locator('.pinProject').count() == 1, cards)
+        pick_actor(pg, 'lead')
+        cards = project_cards(pg)
+        run.check('陈一 (项目管理员 of 新品试点) can edit 新品试点, sees 内部流程改进 as 只读',
+                  open_details(pg.locator('.projectCard[data-project-id=p_launch]')).locator('.pinProject').count() == 1
+                  and '只读' in project_text(pg, 'p_ops')
+                  and open_details(pg.locator('.projectCard[data-project-id=p_ops]')).locator('.pinProject').count() == 0, cards)
+        pick_actor(pg, 'guest')
+        gt = pg.locator('#projects').inner_text()
+        run.check('访客: 访客只能查看共享给你的内容 + 你没有查看这些项目的权限, no project cards, no 新建项目',
+                  '访客只能查看共享给你的内容' in gt and '你没有查看这些项目的权限' in gt
+                  and pg.locator('.projectCard').count() == 0 and not pg.locator('#newProject').is_visible(), gt)
+        pick_actor(pg, 'admin')
+        run.check('实例管理员 sees all projects (the 4 seeded + 验证新项目) and can edit each',
+                  pg.locator('.projectCard').count() == 5 and '验证新项目' in pg.locator('#projectList').inner_text()
+                  and all(open_details(c).locator('.pinProject').count() == 1 for c in pg.locator('.projectCard').all()))
+        run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
+    finally:
+        br.close()
+
+
+def card_tier(pg, pid):
+    return pg.locator(f'.projectCard[data-project-id="{pid}"] .projectPriority .tier').inner_text()
+
+
+def reviews(run):
+    """复盘: due / upcoming queues, recording a review moves the project's next review."""
+    br = Browser()
+    try:
+        ctx = br.context()
+        pg = br.page(ctx)
+        open_view(pg, 'reviews')
+        due = pg.locator('.reviewDue').inner_text()
+        soon = pg.locator('.reviewSoon').inner_text()
+        run.check('待复盘 (2): 新品试点 逾期 2 天 first, then 试用反馈回访 今天 (只读 for 林晓)',
+                  pg.locator('.reviewDue .reviewCount').inner_text() == '2'
+                  and pg.locator('.reviewDue li strong').all_inner_texts() == ['新品试点', '试用反馈回访']
+                  and '逾期 2 天' in due and '只读' in pg.locator('.reviewDue li', has_text='试用反馈回访').inner_text()
+                  and pg.locator('.reviewDue li', has_text='试用反馈回访').get_by_role('button', name='记录复盘').count() == 0, due)
+        run.check('即将复盘 (1): 内部流程改进 4 天后', pg.locator('.reviewSoon .reviewCount').inner_text() == '1'
+                  and '内部流程改进' in soon and '4 天后' in soon, soon)
+        hist = pg.locator('.reviewHistory li').all_inner_texts()
+        run.check('最近复盘 lists the 3 seeded reviews, newest first',
+                  len(hist) == 3 and day_offset(-7) in hist[0] and day_offset(-9) in hist[1] and day_offset(-10) in hist[2], hist)
+        shot(run, pg, '01-reviews.png')
+
+        pg.locator('.reviewDue li', has_text='新品试点').get_by_role('button', name='记录复盘').click()
+        pg.wait_for_timeout(300)
+        dlg = pg.locator('#reviewDialog')
+        run.check('记录复盘 dialog prefilled with today + 7 days (review cadence of 新品试点), conclusion required',
+                  dlg.evaluate('d => d.open') and dlg.locator('input[name=nextReview]').input_value() == day_offset(7)
+                  and dlg.locator('textarea[name=conclusion]').evaluate('e => e.required'),
+                  dlg.locator('input[name=nextReview]').input_value())
+        n_reviews = len(store(pg)['reviews'])
+        dlg.get_by_role('button', name='保存').click()
+        pg.wait_for_timeout(500)
+        run.check('empty conclusion cannot be saved: dialog stays open, nothing stored',
+                  dlg.evaluate('d => d.open') and len(store(pg)['reviews']) == n_reviews)
+        dlg.locator('textarea[name=conclusion]').fill('验证复盘结论')
+        r = act(pg, lambda: dlg.get_by_role('button', name='保存').click())
+        pg.wait_for_timeout(500)
+        st = store(pg)
+        run.check('保存 -> receipt 记录复盘 已保存, dialog closed, review stored, project nextReview = +7 days',
+                  '记录复盘' in r and '已保存' in r and not dlg.evaluate('d => d.open')
+                  and any(x['conclusion'] == '验证复盘结论' and x['projectId'] == 'p_launch' for x in st['reviews'])
+                  and next(p for p in st['projects'] if p['id'] == 'p_launch').get('nextReview') == day_offset(7), r)
+        run.check('新品试点 leaves 待复盘 and appears in 即将复盘 (7 天后); 最近复盘 starts with the new review',
+                  '新品试点' not in pg.locator('.reviewDue').inner_text() and pg.locator('.reviewDue .reviewCount').inner_text() == '1'
+                  and '新品试点' in pg.locator('.reviewSoon').inner_text() and '7 天后' in pg.locator('.reviewSoon li', has_text='新品试点').inner_text()
+                  and '验证复盘结论' in pg.locator('.reviewHistory li').first.inner_text(), pg.locator('#reviews').inner_text()[:500])
+        open_view(pg, 'projects')
+        launch = project_text(pg, 'p_launch')
+        run.check('项目中心: 新品试点 复盘逾期压力 drops from 6 to 0 and the score from 85 to 84',
+                  metric(pg, 'p_launch', '复盘逾期压力') == '0' and '84 分' in launch and f'下次复盘 {day_offset(7)}' in launch, launch[:300])
+        open_view(pg, 'today')
+        run.check('今日: 待复盘 no longer lists 新品试点', '新品试点' not in pg.locator('#today .reviewDue').inner_text(),
+                  pg.locator('#today .reviewDue').inner_text())
+        shot(run, pg, '02-after-review.png')
+
+        open_view(pg, 'reviews')
+        pick_actor(pg, 'bob')
+        # 新品试点 was reviewed above, so it now sits in 即将复盘.
+        run.check('周航 can record 复盘 for his own 试用反馈回访; 新品试点 (即将复盘) is 只读 without 记录复盘',
+                  pg.locator('.reviewDue li', has_text='试用反馈回访').get_by_role('button', name='记录复盘').count() == 1
+                  and pg.locator('.reviewSoon li', has_text='新品试点').count() == 1
+                  and pg.locator('.reviewSoon li', has_text='新品试点').get_by_role('button', name='记录复盘').count() == 0
+                  and '只读' in pg.locator('.reviewSoon li', has_text='新品试点').inner_text(), pg.locator('#reviews').inner_text()[:400])
+        pick_actor(pg, 'guest')
+        gt = pg.locator('#reviews').inner_text()
+        run.check('访客: 访客只能查看共享给你的内容, no review queue, no 记录复盘',
+                  '访客只能查看共享给你的内容' in gt and pg.locator('#reviews .recordReview').count() == 0
+                  and pg.locator('#reviews .reviewHistory').count() == 0, gt)
+        run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
+    finally:
+        br.close()
+
+
+def shift_bucket_for_day(bucket, d):
+    monday = d.weekday() == 0
+    first = d.day == 1
+    b = bucket
+    if b == 'tomorrow':
+        b = 'today'
+    if monday:
+        if b == 'this_week':
+            b = 'today'
+        elif b == 'next_week':
+            b = 'this_week'
+    if first:
+        if b == 'this_month':
+            b = 'this_week'
+        elif b == 'next_month':
+            b = 'this_month'
+    return b
+
+
+def shifted(bucket, start, end):
+    d = start
+    while d < end:
+        d += timedelta(days=1)
+        bucket = shift_bucket_for_day(bucket, d)
+    return bucket
+
+
+def occurrences(pg):
+    """[(date, state, 'HH:MM', minutes)] of stored series occurrences."""
+    return sorted((b['occurrenceKey'].split('@')[-1], b['state'], local_time(b['startMs']), (b['endMs'] - b['startMs']) // 60000)
+                  for b in store(pg)['timeBlocks'] if b.get('seriesId'))
+
+
+def live_occ(pg):
+    return [o for o in occurrences(pg) if o[1] != 'cancelled']
+
+
+def make_series(pg, freq='daily', until=None):
+    goal_card(pg, '完成试点方案初稿').get_by_role('button', name='安排…').click()
+    f = pg.locator('#scheduleForm')
+    f.locator('input[name=date]').fill(TODAY)
+    f.locator('input[name=start]').fill('18:00')
+    f.locator('input[name=end]').fill('18:30')
+    f.locator('#repeatFrequency').select_option(freq)
+    if until:
+        f.locator('#endMode').select_option('date')
+        f.locator('#until').fill(until)
+    return act(pg, lambda: pg.locator('#formSubmit').click())
+
+
+def occ_menu(pg, d):
+    pg.locator(f'.day[data-date="{d}"] .block', has_text='↻').first.click()
+    pg.wait_for_timeout(300)
+    return pg.locator('.popover')
+
+
+def planning(run):
+    """轻重缓急 quadrant adjust, 周期迁移 on open, 重复系列."""
+    br = Browser()
+    try:
+        ctx = br.context()
+        pg = br.page(ctx)
+        today = date.fromisoformat(TODAY)
+
+        # quadrant adjust
+        pg.get_by_role('tab', name='轻重缓急').click()
+        pg.wait_for_timeout(400)
+        cells = dict(quadrant_cells(pg))
+        run.check('轻重缓急: 4 cells 重要且紧急 / 重要不紧急 / 紧急不重要 / 不重要不紧急 with 林晓\'s seeded goals in the expected cells',
+                  list(cells) == QUADRANT_HEADINGS and cells['重要且紧急'] == ['完成试点方案初稿', '评审定价假设']
+                  and cells['重要不紧急'] == ['约三位种子用户访谈', '个人：读完一本书'] and cells['紧急不重要'] == ['清理过期任务']
+                  and cells['不重要不紧急'] == ['整理周复盘模板'], cells)
+        run.check('周航\'s 评审定价假设 is 只读 and has no 调整…; 林晓\'s 5 goals each have 调整…',
+                  pg.locator('.goal[data-goal-id=g5]').get_by_role('button', name='调整…').count() == 0
+                  and pg.get_by_role('button', name='调整…').count() == 5)
+        g3 = pg.locator('.goal[data-goal-id=g3]')
+        g3.get_by_role('button', name='调整…').click()
+        pg.wait_for_timeout(300)
+        pf = g3.locator('.priorityForm')
+        run.check('调整… opens an inline form prefilled with the goal\'s quadrant and scores (不重要不紧急, 40, 30)',
+                  pf.is_visible() and pf.locator('select').input_value() == 'not_important_not_urgent'
+                  and [pf.locator('input[name=importanceManual]').input_value(), pf.locator('input[name=urgencyManual]').input_value()] == ['40', '30'])
+        pf.locator('select').select_option('important_urgent')
+        run.check('choosing 重要且紧急 raises 重要度/紧急度 to the quadrant threshold (50/50)',
+                  [pf.locator('input[name=importanceManual]').input_value(), pf.locator('input[name=urgencyManual]').input_value()] == ['50', '50'])
+        r = act(pg, lambda: pf.get_by_role('button', name='保存').click())
+        pg.wait_for_timeout(400)
+        cells = dict(quadrant_cells(pg))
+        g3s = next(g for g in store(pg)['goals'] if g['id'] == 'g3')
+        run.check('保存 -> receipt 调整优先级 已保存, the goal moves to 重要且紧急, stored 50/50 with revision 2',
+                  '调整优先级' in r and '已保存' in r and '整理周复盘模板' in cells['重要且紧急'] and cells['不重要不紧急'] == []
+                  and (g3s.get('importanceManual'), g3s.get('urgencyManual'), g3s.get('revision')) == (50, 50, 2), (r, cells, g3s))
+        shot(run, pg, '01-quadrant.png')
+        pg.get_by_role('tab', name='目标看板').click()
+
+        # 周期迁移 on open: pretend the last open was 3 days ago
+        reset_data(pg)
+        st = store(pg)
+        for g in st['goals']:
+            g['lastShiftDate'] = day_offset(-3)
+        next(g for g in st['goals'] if g['id'] == 'g3')['bucket'] = 'tomorrow'
+        st['goals'].append({**next(g for g in st['goals'] if g['id'] == 'g3'), 'id': 'g7', 'title': '验证顺延目标',
+                            'bucket': 'next_week', 'lastShiftDate': day_offset(-40), 'importanceManual': 40, 'urgencyManual': 30})
+        before = {g['id']: g['bucket'] for g in st['goals']}
+        save_store(pg, st)
+        reload_page(pg)
+        start = today - timedelta(days=3)
+        expect = {gid: shifted(b, start, today) for gid, b in before.items() if gid not in ('g5', 'g7')}
+        after = {g['id']: g for g in store(pg)['goals']}
+        log = receipts(pg)
+        moved = sum(after[g]['bucket'] != before[g] for g in expect)
+        run.check('opening after 3 days: receipt 周期迁移 reports the moved goals',
+                  any('周期迁移' in x and f'{moved} 个目标已顺延' in x for x in log) and moved >= 1, (log[:3], moved))
+        run.check('day-by-day catch-up matches the rules (明日→今日 daily; Monday 本周→今日, 下周→本周); lastShiftDate = today',
+                  all(after[g]['bucket'] == expect[g] and after[g].get('lastShiftDate') == TODAY for g in expect),
+                  {g: (before[g], after[g]['bucket'], expect[g]) for g in expect})
+        run.check('周航\'s goal is not shifted by 林晓 (not hers to schedule)',
+                  after['g5']['bucket'] == before['g5'] and after['g5'].get('lastShiftDate') == day_offset(-3), after['g5'])
+        run.check('a goal last shifted 40 days ago is not moved and the receipt says 1 个超过 31 天，请核对',
+                  after['g7']['bucket'] == 'next_week' and any('1 个超过 31 天，请核对' in x for x in log), (after['g7']['bucket'], log[:3]))
+        shot(run, pg, '02-period-shift.png')
+        reload_page(pg)
+        # The >31-day notice for g7 is repeated on every open by design; only 已顺延 would mean a second shift.
+        run.check('opening again on the same day does not shift again (no 已顺延 receipt, buckets unchanged)',
+                  not any('周期迁移' in x and '已顺延' in x for x in receipts(pg))
+                  and {g['id']: g['bucket'] for g in store(pg)['goals']} == {g: v['bucket'] for g, v in after.items()}, receipts(pg)[:3])
+
+        # 重复系列
+        reset_data(pg)
+        goal_card(pg, '完成试点方案初稿').get_by_role('button', name='安排…').click()
+        f = pg.locator('#scheduleForm')
+        run.check('安排… form offers 重复: 不重复 / 每天 / 每周', f.locator('#repeatFrequency option').all_inner_texts() == ['不重复', '每天', '每周'])
+        pg.get_by_role('button', name='取消', exact=True).click()
+        r = make_series(pg)
+        occ = occurrences(pg)
+        run.check('每天 series -> receipt 重复安排 已保存（生成 56 个安排）, 56 daily occurrences today..today+55 stored',
+                  '重复安排' in r and '已保存' in r and '生成 56 个安排' in r and len(occ) == 56
+                  and occ[0][0] == TODAY and occ[-1][0] == day_offset(55) and {o[2] for o in occ} == {'18:00'}, (r, len(occ)))
+        run.check('series blocks this week carry the ↻ marker (Wed..Sun = 5)', pg.locator('.block', has_text='↻').count() == 7 - today.weekday(),
+                  pg.locator('.block', has_text='↻').count())
+        reload_page(pg)
+        run.check('reopening does not generate duplicates (still 56 occurrences, no 重复系列 receipt)',
+                  len(occurrences(pg)) == 56 and not any('重复系列' in x for x in receipts(pg)), len(occurrences(pg)))
+        shot(run, pg, '03-series.png')
+
+        # following: edit from tomorrow
+        m = occ_menu(pg, day_offset(1))
+        run.check('clicking a ↻ block opens the 重复系列 menu: 编辑系列… / 取消… / 改时间… / 完成',
+                  all(m.get_by_role('button', name=n).count() == 1 for n in ('编辑系列…', '取消…', '改时间…', '完成')), m.inner_text())
+        m.get_by_role('button', name='编辑系列…').click()
+        pg.wait_for_timeout(300)
+        dlg = pg.locator('#occurrenceDialog')
+        run.check('编辑系列… dialog: scopes 仅此一次 / 此次及之后 / 全部, “此次及之后”按原定日期 <tomorrow>',
+                  dlg.locator('#occurrenceScope option').all_inner_texts() == ['仅此一次', '此次及之后', '全部']
+                  and f'按原定日期 {day_offset(1)}' in dlg.inner_text(), dlg.inner_text())
+        dlg.locator('#occurrenceScope').select_option('following')
+        dlg.locator('#occurrenceStart').fill('19:00')
+        r = act(pg, lambda: dlg.locator('#occurrenceSubmit').click())
+        live = live_occ(pg)
+        run.check('此次及之后 18:00 -> 19:00: 已保存; today stays 18:00, tomorrow onwards 19:00, one live occurrence per day',
+                  '修改重复安排' in r and '已保存' in r and live[0] == (TODAY, 'planned', '18:00', 30)
+                  and {o[2] for o in live[1:]} == {'19:00'} and len({o[0] for o in live}) == len(live) == 56, (r, live[:3]))
+
+        # this: cancel the day after tomorrow only
+        m = occ_menu(pg, day_offset(2))
+        m.get_by_role('button', name='取消…').click()
+        pg.wait_for_timeout(300)
+        dlg.locator('#occurrenceScope').select_option('this')
+        r = act(pg, lambda: dlg.locator('#occurrenceSubmit').click())
+        live = live_occ(pg)
+        run.check('仅此一次 取消 on the day after tomorrow: 已保存, that day has no live occurrence, neighbours untouched, record kept as cancelled',
+                  '取消重复安排' in r and '已保存' in r and day_offset(2) not in {o[0] for o in live}
+                  and {day_offset(1), day_offset(3)} <= {o[0] for o in live}
+                  and pg.locator(f'.day[data-date="{day_offset(2)}"] .block', has_text='↻').count() == 0
+                  and any(o[0] == day_offset(2) and o[1] == 'cancelled' for o in occurrences(pg)), (r, live[:4]))
+        reload_page(pg)
+        run.check('reopening does not regenerate the cancelled occurrence',
+                  day_offset(2) not in {o[0] for o in live_occ(pg)}, live_occ(pg)[:4])
+
+        # all: edit from today
+        pg.get_by_label('下一周').click()
+        pg.wait_for_timeout(500)
+        nxt = day_offset(7 - today.weekday())
+        m = occ_menu(pg, nxt)
+        m.get_by_role('button', name='编辑系列…').click()
+        pg.wait_for_timeout(300)
+        dlg.locator('#occurrenceScope').select_option('all')
+        dlg.locator('#occurrenceStart').fill('20:00')
+        r = act(pg, lambda: dlg.locator('#occurrenceSubmit').click())
+        live = live_occ(pg)
+        run.check('全部 19:00 -> 20:00 from next week\'s occurrence: 已保存, every live occurrence from today is 20:00, still one per day',
+                  '已保存' in r and {o[2] for o in live} == {'20:00'} and len({o[0] for o in live}) == len(live)
+                  and day_offset(2) not in {o[0] for o in live}, (r, live[:3]))
+        # all: cancel
+        pg.locator(f'.day[data-date="{nxt}"] .block', has_text='↻').first.click()
+        pg.wait_for_timeout(300)
+        pg.locator('.popover').get_by_role('button', name='取消…').click()
+        pg.wait_for_timeout(300)
+        dlg.locator('#occurrenceScope').select_option('all')
+        r = act(pg, lambda: dlg.locator('#occurrenceSubmit').click())
+        run.check('全部 取消: 已保存, no live occurrence left, nothing rendered with ↻, records kept as cancelled',
+                  '取消重复安排' in r and '已保存' in r and live_occ(pg) == [] and pg.locator('.block', has_text='↻').count() == 0
+                  and len(occurrences(pg)) > 56, (r, len(occurrences(pg))))
+        pg.get_by_label('上一周').click()
+        pg.wait_for_timeout(400)
+
+        # weekly with end date
+        reset_data(pg)
+        r = make_series(pg, 'weekly', until=day_offset(15))
+        occ = occurrences(pg)
+        run.check('每周 until today+15 -> 生成 3 个安排 on today, +7, +14',
+                  '生成 3 个安排' in r and [o[0] for o in occ] == [TODAY, day_offset(7), day_offset(14)], (r, occ))
+
+        # permissions: 周航 sees 林晓's series only as 忙碌 / not at all
+        reset_data(pg)
+        make_series(pg)
+        pick_actor(pg, 'bob')
+        bob_series = pg.locator('.block', has_text='完成试点方案初稿')
+        run.check('周航 cannot see or edit 林晓\'s series occurrences (no titled ↻ block, no series menu)',
+                  bob_series.count() == 0, bob_series.all_inner_texts())
+        run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
+    finally:
+        br.close()
+
+
 FEATURES = {'tools': tools, 'workbench': workbench, 'reliability': reliability, 'visibility': visibility,
-            'hosted': hosted, 'sidebar': sidebar, 'base-mode': base_mode}
+            'hosted': hosted, 'sidebar': sidebar, 'base-mode': base_mode,
+            'views': views, 'projects': projects, 'reviews': reviews, 'planning': planning}
 
 if __name__ == '__main__':
     wanted = sys.argv[1:] or list(FEATURES)
