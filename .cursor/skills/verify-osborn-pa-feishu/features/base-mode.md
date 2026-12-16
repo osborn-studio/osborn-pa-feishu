@@ -16,7 +16,7 @@ Inside a Base plugin (table-view or sidebar). Plain browser: add `?data=base`.
 ## Driving it with drive.py
 
 `drive.py base-mode`: opens `index.html?data=base` in a plain browser and waits
-for 未连接 with "不会改用本地样例数据"; no goals, blocks or local store.
+for 未连接 with "连接失败，请在多维表格插件中打开工作台。" (since 2e835cb); no goals, blocks or local store, which proves it does not fall back to local data.
 
 ## Gotchas
 

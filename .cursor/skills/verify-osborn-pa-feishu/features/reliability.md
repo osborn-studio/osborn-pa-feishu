@@ -31,3 +31,5 @@ receipt text, the `保存中` placeholder (`.block.pending`), and stored blocks 
   the conflict path is covered by the in-page 模拟另一标签页 case.
 - A fault is cleared after the next command whatever its outcome (checked by
   the rejected-then-move case).
+- Since 2e835cb, 周航's 评审定价假设 is 只读 for 林晓 and cannot be dragged, so no command runs and an armed 响应丢失 fault stays armed; the next real save (moving tb_1) gets 结果待确认 and is settled with 用同一键重试. Before, that drop produced 被拒绝 and consumed the fault.
+- Moving a block now writes a 改时间 receipt (was 改期).

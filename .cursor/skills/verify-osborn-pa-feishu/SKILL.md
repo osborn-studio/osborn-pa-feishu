@@ -90,6 +90,10 @@ is 403. A FAIL means stop.
 | `workbench` | load, drag goal -> slot, drag again, move block, 安排… form, validation, cancel, double submit, quick-add, 私有, two views, week nav, reset | full |
 | `reliability` | lost response -> 结果待确认 -> 同一键重试 / 对账, failure before commit, version conflict, two tabs, fault does not leak, move retry | full |
 | `visibility` | 林晓/周航/陈一/访客/管理员: who sees which goals and blocks, 忙碌, who can schedule, lanes | full |
+| `views` | 今日/工作台/项目中心/复盘 switch, 今日焦点 + 设为焦点, 今日安排 完成, 待复盘, mobile defaults to 今日, 390px labels on one line | full |
+| `projects` | 项目中心 score order and breakdown, 新建项目, 置顶 with required reason / 取消置顶, 添加相关人, 调整, per-role 只读 and guest | full |
+| `reviews` | 待复盘 / 即将复盘 / 最近复盘, 记录复盘 (required conclusion, cadence prefill), effect on project score and 今日, permissions | full |
+| `planning` | 轻重缓急 2x2 quadrants and in-place 调整…, 周期迁移 on open (catch-up, idempotent, >31 days), 重复系列 每天/每周 and this/following/all edit and cancel | full |
 | `hosted` | `dist-hosted` bundle: one script, relative assets, loads and drags | probe / 妙搭 BLOCKED |
 | `sidebar` | marketplace build output shape, SDK bundled, outside a Base it fails loudly (no local fallback), no diagnostics | real Base BLOCKED |
 | `base-mode` | `?data=base` outside a Base: 未连接, no local fallback | real Base BLOCKED |
