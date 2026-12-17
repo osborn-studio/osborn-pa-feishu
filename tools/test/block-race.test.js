@@ -32,9 +32,10 @@ function fakeCli({ name = "Osborn PA F0 测试（合成数据）", id = "table",
       return { record: { id: "new" } };
     }
     assert.equal(command, "+record-get");
+    assert.equal(args[args.indexOf("--format") + 1], "json");
     const fields = { ...row, start_at: seed.startMs, end_at: seed.endMs };
     if (wrongRow) fields.operation_key = "other";
-    return { record: { fields } };
+    return { fields: Object.keys(fields), data: [Object.values(fields)], record_id_list: ["new"] };
   };
   return { cli, writes };
 }

@@ -88,8 +88,8 @@ export async function prepareSyntheticRow(cli, tableId, seed, tag) {
   let verified = false;
   return {
     async read() {
-      const result = await table("+record-get", "--record-id", id);
-      const snapshot = decode(result.record, tag);
+      const result = await table("+record-get", "--record-id", id, "--format", "json");
+      const snapshot = decode(result.record ?? result, tag);
       verified = true;
       return snapshot;
     },
