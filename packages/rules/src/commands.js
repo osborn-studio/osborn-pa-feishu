@@ -74,12 +74,16 @@ export async function schedulableGoal(port, actor, goalId) {
  * or changes the due date of the goal (see audit finding R-01 for the legacy
  * difference that needs a product decision).
  */
-export async function scheduleGoal(port, actor, { goalId, startMs, endMs, operationKey, timezone }) {
+export async function scheduleGoal(port, actor, { goalId, startMs, endMs, operationKey, timezone }, beforeCreate) {
   if (!operationKey) return receipt("rejected", { reason: "operation_key_required" });
   const timeError = validateTimeRange({ startMs, endMs });
   if (timeError) return receipt("rejected", { operationKey, reason: timeError });
   const { goal, reason } = await schedulableGoal(port, actor, goalId);
   if (reason) return reject(operationKey, reason);
+  if (beforeCreate) {
+    const stopped = await beforeCreate(goal);
+    if (stopped) return stopped;
+  }
   return guard(port, operationKey, async () => {
     const result = await port.createTimeBlockOnce(operationKey, {
       title: goal.title, goalId: goal.id, projectId: goal.projectId ?? null,

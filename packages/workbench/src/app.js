@@ -25,6 +25,7 @@ import { createQuadrantMatrix, appendPriorityControl } from "./quadrant.js";
 import { createProjectCard, rankProjects } from "./project-card.js";
 import { createReviewForm, createReviewView } from "./review-view.js";
 import { createTodayView } from "./today-view.js";
+import { scheduleFocus, slotReadError, suggestSlot } from "./focus-slot.js";
 import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
 import { classifyInstall, conflictReason, isCoreField } from "../../installer/src/plan.js";
@@ -94,6 +95,12 @@ function logReceipt(label, r, retry) {
   const li = document.createElement("li");
   li.className = `st-${r.status}`;
   li.dataset.status = r.status;
+  if (r.reason === "slot_review" || r.reason === "slot_withdrawn") {
+    // An insert occurred. The usual stale-edit message would be misleading.
+    li.textContent = `${fmtClock(Date.now())} ${label} → ${reasonMessage(r.reason)}`;
+    $("#log").prepend(li);
+    return;
+  }
   const reason = receiptReason(r);
   const status = temporaryStore && r.status === "committed" ? "仅保存在本页" : STATUS_LABELS[r.status];
   li.textContent = `${fmtClock(Date.now())} ${label} → ${status}${reason ? `（${reason}）` : ""}`;
@@ -547,7 +554,7 @@ $("#repeatFrequency").onchange = $("#endMode").onchange = updateRepeatFields;
 
 let formState = null;
 function openMoveForm(block) {
-  openForm(null, block);
+  openForm(null, { block });
 }
 
 // Keep the end on the same relative day when moving an overnight block.
@@ -560,34 +567,76 @@ function syncMoveDate() {
 }
 $("#scheduleForm").date.onchange = () => { syncMoveDate(); updateRepeatFields(); };
 
-function openForm(goal, block = null) {
+async function chooseSlot(minutes) {
+  const state = formState;
+  const f = $("#scheduleForm");
+  const hint = $("#slotHint");
+  if (!state?.findSlot || state.saving) return;
+  const request = state.lookup = Symbol();
+  for (const n of [30, 60]) $("#slot" + n).setAttribute("aria-pressed", String(n === minutes));
+  $("#formError").textContent = "";
+  f.start.value = f.end.value = "";
+  f.start.disabled = f.end.disabled = $("#formSubmit").disabled = true;
+  hint.textContent = "正在读取本人安排…";
+  let slot;
+  try {
+    const rows = await port.listTimeBlocks({ allStored: true });
+    slot = suggestSlot(rows, actor(), { date: state.date, tz: TZ, now: Date.now(), minutes });
+  } catch (error) { slot = { reason: slotReadError(error) }; }
+  if (state !== formState || state.lookup !== request || !$("#form").open) return;
+  const ranges = slot.skipped?.slice(0, 3).map((b) => {
+    if (b.allDay) return "全天";
+    const overnight = [b.startMs, b.endMs].some((ms) => wallParts(ms, TZ).date !== state.date);
+    return `${overnight ? "跨日 " : ""}${fmtTime(b.startMs)}–${fmtTime(b.endMs)}`;
+  });
+  const avoided = ranges?.length ? `已避开 ${ranges.join("、")}${slot.skipped.length > 3 ? " 等安排" : ""}。` : "";
+  if (slot.reason) {
+    hint.textContent = slot.reason === "slot_full"
+      ? `${avoided}今天没有连续 ${minutes} 分钟的空档，可用「安排…」改期。` : reasonMessage(slot.reason);
+    return;
+  }
+  f.start.value = fmtTime(slot.startMs);
+  f.end.value = fmtTime(slot.endMs);
+  hint.textContent = `${avoided}建议 ${f.start.value}–${f.end.value}。可修改时间，保存时会再次检查。`;
+  f.start.disabled = f.end.disabled = $("#formSubmit").disabled = false;
+}
+$("#slot30").onclick = () => chooseSlot(30);
+$("#slot60").onclick = () => chooseSlot(60);
+
+function openForm(goal, { block = null, findSlot = false } = {}) {
   // The operation key is minted when the form opens, so a double submit reuses it.
   const date = block ? wallParts(block.startMs, TZ).date : today;
-  formState = { goal, block, date, operationKey: newKey(block ? "move" : "form"), viewerId: actor().userId };
+  formState = { goal, block, date, findSlot, operationKey: newKey(block ? "move" : "form"), viewerId: actor().userId };
   const f = $("#scheduleForm");
+  $("#slotPicker").hidden = !findSlot;
+  f.date.readOnly = findSlot;
+  f.start.disabled = f.end.disabled = $("#formSubmit").disabled = false;
   $("#formTitle").textContent = block ? `改时间${block.occurrenceKey ? "（仅此一次）" : ""}：${block.title}` : `安排：${goal.title}`;
   f.date.value = date;
   f.start.value = block ? fmtTime(block.startMs) : "09:00";
   f.end.value = block ? fmtTime(block.endMs) : "10:00";
   $("#moveEndLabel").hidden = $("#moveEndDate").disabled = !block;
   $("#moveEndDate").value = block ? wallParts(block.endMs, TZ).date : "";
-  $("#repeatLabel").hidden = Boolean(block);
+  $("#repeatLabel").hidden = Boolean(block) || findSlot;
   $("#repeatFrequency").value = "";
-  $("#repeatFrequency").disabled = Boolean(block) || !seriesAvailable;
-  $("#repeatUpgrade").hidden = Boolean(block) || seriesAvailable;
+  $("#repeatFrequency").disabled = Boolean(block) || findSlot || !seriesAvailable;
+  $("#repeatUpgrade").hidden = Boolean(block) || findSlot || seriesAvailable;
   $("#endMode").value = "rolling";
   $("#until").value = "";
   updateRepeatFields();
   $("#formError").textContent = "";
   $("#form").showModal();
+  if (findSlot) return chooseSlot(30);
 }
 $("#scheduleForm").addEventListener("submit", async (e) => {
   const submit = $("#formSubmit");
+  if (formState?.findSlot && !formState.saving && e.submitter?.value === "cancel") return;
   if (submit.disabled) { e.preventDefault(); return; }
   if (e.submitter?.value !== "ok" || !formState) return;
   e.preventDefault();
   const f = e.target;
-  const { goal, block, operationKey, viewerId } = formState;
+  const state = formState;
+  const { goal, block, operationKey, viewerId, findSlot } = state;
   if (viewerId !== actor().userId) return;
   syncMoveDate();
   const date = f.date.value;
@@ -596,6 +645,8 @@ $("#scheduleForm").addEventListener("submit", async (e) => {
   const range = { startMs: wallToInstant(startLocal, TZ), endMs: wallToInstant(`${endDate}T${f.end.value}`, TZ) };
   const frequency = !block && $("#repeatFrequency").value;
   submit.disabled = true;
+  state.saving = true;
+  if (findSlot) $("#slot30").disabled = $("#slot60").disabled = f.start.disabled = f.end.disabled = true;
   try {
     if (frequency && !seriesAvailable) {
       $("#formError").textContent = "请先升级数据表。";
@@ -604,7 +655,11 @@ $("#scheduleForm").addEventListener("submit", async (e) => {
     $("#formError").textContent = "";
     submit.textContent = "正在保存…";
     let r;
-    if (block) {
+    if (findSlot) {
+      const input = { ...range, date: state.date, expected: goal, goalId: goal.id, operationKey, timezone: TZ };
+      r = await runCommand(`焦点安排「${goal.title}」${fmtTime(range.startMs)}`,
+        () => scheduleFocus(port, { ...actor(), source: "workbench_form" }, input), viewerId);
+    } else if (block) {
       r = await moveBlock(block, range, operationKey, viewerId);
     } else if (frequency) {
       r = await runCardAction(`重复安排「${goal.title}」`, createSeries, {
@@ -621,12 +676,16 @@ $("#scheduleForm").addEventListener("submit", async (e) => {
     viewMonday = weekDays(date)[0];
     render();
   } finally {
+    state.saving = false;
+    if (findSlot) $("#slot30").disabled = $("#slot60").disabled = f.start.disabled = f.end.disabled = false;
     submit.disabled = false;
     submit.textContent = "保存";
   }
 });
 for (const [dialog, submit] of [["#form", "#formSubmit"], ["#occurrenceDialog", "#occurrenceSubmit"]]) {
-  $(dialog).addEventListener("cancel", (e) => { if ($(submit).disabled) e.preventDefault(); });
+  $(dialog).addEventListener("cancel", (e) => {
+    if (dialog === "#form" ? formState?.saving : $(submit).disabled) e.preventDefault();
+  });
 }
 
 async function renderWorkbench(version) {
@@ -771,8 +830,8 @@ async function renderToday(version) {
   show();
 }
 
-function showReadFailure(list, retryAction = render) {
-  list.textContent = reasonMessage("read_failed");
+function showReadFailure(list, retryAction = render, reason = "read_failed") {
+  list.textContent = reasonMessage(reason);
   const retry = document.createElement("button");
   retry.textContent = "重试";
   retry.onclick = retryAction;
@@ -793,14 +852,15 @@ async function render() {
   const version = ++renderVersion;
   try {
     await views[currentView](version);
-  } catch {
+  } catch (error) {
     if (version !== renderVersion) return;
     if (currentView === "workbench") {
       clearWorkbench();
       showReadFailure($("#calendarHint"));
     }
     if (currentView === "projects") $("#newProject").hidden = $("#projectHint").hidden = true;
-    showReadFailure($({ today: "#today", workbench: "#goalList", projects: "#projectList", reviews: "#reviewList" }[currentView]));
+    const list = $({ today: "#today", workbench: "#goalList", projects: "#projectList", reviews: "#reviewList" }[currentView]);
+    showReadFailure(list, render, currentView === "today" ? slotReadError(error) : "read_failed");
   }
 }
 

@@ -103,6 +103,14 @@
 <dialog id="form" aria-labelledby="formTitle">
   <form method="dialog" id="scheduleForm">
     <h3 id="formTitle">安排目标</h3>
+    <div id="slotPicker" hidden>
+      <div class="slotChoices" role="group" aria-label="查找今日空档">
+        <button type="button" id="slot30">找 30 分钟</button>
+        <button type="button" id="slot60">找 60 分钟</button>
+      </div>
+      <p class="hint">今日 07:00–22:00，仅检查此 Base 可读的本人安排，不含飞书日历。</p>
+      <p id="slotHint" role="status"></p>
+    </div>
     <label>日期 <input type="date" name="date" required></label>
     <label>开始时间 <input type="time" name="start" required></label>
     <label id="moveEndLabel" hidden>结束日期 <input type="date" id="moveEndDate" required disabled></label>
