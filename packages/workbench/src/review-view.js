@@ -115,7 +115,7 @@ export function createReviewView(document, {
   }
   const visible = visibleReviewProjects(projects, reviews, viewer);
   if (!visible.length) {
-    const empty = element(document, "p", "", projects.length ? "你没有查看这些项目复盘的权限。" : "还没有项目，请前往项目中心查看。");
+    const empty = element(document, "p", "", projects.length ? "工作台未向你展示这些项目的复盘。" : "还没有项目，请前往项目中心查看。");
     if (onProjects) {
       const go = element(document, "button", "", "打开项目中心");
       go.type = "button";

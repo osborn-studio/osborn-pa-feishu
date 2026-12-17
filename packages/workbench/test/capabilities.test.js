@@ -70,7 +70,7 @@ test("access notices distinguish joinable viewers, disabled accounts and guests 
   for (const view of ["today", "calendar", "board", "priority", "projects", "reviews"]) {
     assert.match(accessHint({ ...guest, registered: false }, view), /^加入工作台后可以\p{Script=Han}/u);
     assert.match(accessHint({ ...guest, registered: false, canJoin: false }, view), /停用.*管理员/);
-    assert.equal(accessHint(guest, view), "访客只能查看共享给你的内容");
+    assert.equal(accessHint(guest, view), "工作台只向访客展示已共享的内容");
     assert.equal(accessHint(member, view), "");
   }
 });
