@@ -11,6 +11,11 @@ export const REASON_MESSAGES = Object.freeze({
   project_update_unconfirmed: "项目日期更新未确认，请刷新查看",
   operation_key_required: "缺少操作标识，请刷新后重试",
   expected_revision_required: "缺少版本信息，请刷新后重试",
+  goal_done: "目标已完成，请先重开",
+  linked_forbidden: "目标或关联安排无法修改，请核对状态和权限",
+  goal_changed: "目标或关联安排有变化，请刷新核对后再操作",
+  goal_unconfirmed: "请刷新核对目标和关联安排，勿直接重试",
+  goal_check_failed: "安排已完成，未能核对关联目标，请刷新查看",
   goal_not_found: "目标已不存在",
   goal_not_found_or_archived: "目标已不存在或已归档",
   block_not_found: "安排已不存在",
@@ -53,6 +58,12 @@ export function reasonMessage(reason) {
   if (Object.hasOwn(REASON_MESSAGES, reason)) return REASON_MESSAGES[reason];
   if (typeof reason === "string" && reason.startsWith("invalid_")) return invalid;
   return "请检查输入后重试";
+}
+
+export function detailedReceiptReason(r) {
+  const message = ["goal_unconfirmed", "goal_changed"].includes(r.reason) ? reasonMessage(r.reason) : receiptReason(r);
+  return [message, r.linked && `已联动完成 ${r.linked} 段`, r.auditMissing && "操作记录未确认，请核对表格历史和剩余容量"]
+    .filter(Boolean).join("，");
 }
 
 // Keep the original receipt intact for reconciliation. SDK errors can include

@@ -58,7 +58,7 @@ function button(document, label, run) {
 
 const pinHint = "只在本设备上生效，仅限今天。";
 
-function focusSection(document, { focus, others, more, hiddenCount }, { viewer, pinnedId, temporaryPin, onPin, onSchedule, onWorkbench }) {
+function focusSection(document, { focus, others, more, hiddenCount }, { viewer, pinnedId, temporaryPin, onPin, onSchedule, onCompleteGoal, onWorkbench }) {
   const section = element(document, "section", "todayFocus");
   section.append(element(document, "h2", "", "今日焦点"));
   const canPin = uiCapabilities(viewer).canWrite;
@@ -83,6 +83,7 @@ function focusSection(document, { focus, others, more, hiddenCount }, { viewer, 
     row.append(info);
     if (goal.schedulable) row.append(button(document, "安排…", () => onSchedule(goal)));
     else markGoalReadOnly(document, row, viewer);
+    if (goal.schedulable && onCompleteGoal) row.append(button(document, "完成目标", () => onCompleteGoal(goal)));
     if (canPin && goal !== focus) row.append(pin("设为焦点", goal.id));
     else if (canPin && goal.id === pinnedId) row.append(pin("取消固定", null));
     list.append(row);
@@ -128,7 +129,8 @@ function scheduleSection(document, { mine, busyCount }, { viewer, today, tz, ser
     const info = element(document, "div");
     const title = element(document, block.state === "cancelled" ? "s" : "strong", "", block.title || "未命名安排");
     const repeat = block.occurrenceKey ? " · ↻ 重复" : "";
-    info.append(title, element(document, "div", "todayMeta", `${blockTime(block, today, tz)} · ${stateLabels[block.state]}${repeat}`));
+    const state = block.state === "done" && block.lastOperationKey?.startsWith("goal-complete:") ? "目标联动完成" : stateLabels[block.state];
+    info.append(title, element(document, "div", "todayMeta", `${blockTime(block, today, tz)} · ${state}${repeat}`));
     row.append(info);
     const access = uiCapabilities(viewer, { block, seriesAvailable });
     if (block.state === "planned" && access.canEditTimeBlock) {

@@ -22,7 +22,7 @@ import { DEFAULT_TIMEZONE, wallParts, wallToInstant, withBlockTimes } from "../.
 import { projectRecord, reviewRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
 import { findSeries, seriesRecord, uniqueSeries } from "../../rules/src/series-record.js";
 
-export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排", stakeholders: "相关人", reviews: "复盘", series: "重复系列" };
+export const TABLES = { members: "成员", projects: "项目", goals: "目标任务", timeBlocks: "时间安排", stakeholders: "相关人", reviews: "复盘", series: "重复系列", audit: "操作记录" };
 export const CAPABILITIES = Object.freeze({ atomicCreate: false, conditionalUpdate: false });
 
 // ---- cell codec (pure) ----
@@ -114,7 +114,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     const out = {};
     for (const [key, name] of Object.entries(TABLES)) {
       const meta = list.find((t) => t.name === name);
-      if (!meta && ["stakeholders", "reviews", "series"].includes(key)) continue; // F0
+      if (!meta && ["stakeholders", "reviews", "series", "audit"].includes(key)) continue; // F0
       if (!meta) throw new Error(`Base 中缺少数据表：${name}（现有：${list.map((t) => t.name).join("、")}）`);
       const table = await step(`打开表 ${name} getTableById`, () => base.getTableById(meta.id));
       const metas = await step(`读取字段 ${name} getFieldMetaList`, () => table.getFieldMetaList());
@@ -172,6 +172,8 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     status: readSelect(c.status) || "not_started",
     bucket: readSelect(c.bucket) || "inbox",
     lastShiftDate: readDate(c.last_shift_date, tz),
+    firstCompletedAt: readTimestamp(c.first_completed_at),
+    completedAt: readTimestamp(c.completed_at),
     dueDate: readDate(c.due_date, tz),
     archived: c.archived === true,
     importanceManual: readNumber(c.importance_manual) ?? undefined,
@@ -218,6 +220,9 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
   const writeDate = (date) => date ? wallToInstant(`${date}T00:00`, tz) : null;
   function goalValues(p) {
     const values = priorityValues(p);
+    if ("status" in p) values.status = selectValue("goals", "status", p.status);
+    if ("firstCompletedAt" in p) values.first_completed_at = p.firstCompletedAt;
+    if ("completedAt" in p) values.completed_at = p.completedAt;
     if ("bucket" in p) values.bucket = selectValue("goals", "bucket", p.bucket);
     if ("lastShiftDate" in p) values.last_shift_date = writeDate(p.lastShiftDate);
     return values;
@@ -483,6 +488,17 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     },
     updateProjectIfRevision: revisionWriter("projects", "project", toProject, projectValues),
     updateGoalIfRevision: revisionWriter("goals", "goal", toGoal, goalValues, goalSnapshotChanged),
+    // Append only. Never scan other users' audit events or copy titles into this table.
+    async appendAudit({ operationKey, entity, businessId, action, at }) {
+      const { audit } = await loadSchema();
+      if (!audit) throw new Error("Missing audit table");
+      await sdkWrite(() => audit.table.addRecord(encode("audit", {
+        operation_key: writeText(operationKey), entity: writeText(entity),
+        business_id: writeText(businessId), action: writeText(action), at,
+        actor_type: selectValue("audit", "actor_type", "human"),
+        result: selectValue("audit", "result", "committed"), rule_version: writeText("goal-completion@1"),
+      })));
+    },
     async listGoals() { return (await scan("goals")).map(toGoal); },
     async getTimeBlock(id) { return (await readBlock(id)).block; },
     async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity, allStored = false } = {}) {
