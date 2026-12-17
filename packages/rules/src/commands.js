@@ -169,7 +169,8 @@ export async function completeBlock(port, actor, { blockId, expectedRevision, op
 /** Fields of `expected` that differ from `block` (empty when it still matches). */
 export function snapshotMismatch(block, expected) {
   if (!expected || !block) return [];
-  return ["startMs", "endMs", "state", "title", "ownerId", "seriesId", "occurrenceKey", "recurrenceException"]
+  return ["startMs", "endMs", "state", "title", "ownerId", "seriesId", "occurrenceKey", "recurrenceException",
+    "allDay", "allDayStart", "allDayEnd", "timezone", "goalId", "lastOperationKey"]
     .filter((k) => k in expected && expected[k] !== block[k]);
 }
 
@@ -200,11 +201,15 @@ async function updateBlock(port, actor, { blockId, expectedRevision, operationKe
       patch.recurrenceException = "moved";
     }
   }
-  return guard(port, operationKey, async () => {
-    const result = await port.updateTimeBlockIfRevision(operationKey, blockId, expectedRevision, patch, expected);
-    if (result.conflict) return receipt("conflict", { operationKey, current: result.block });
+  const outcome = await guard(port, operationKey, async () => {
+    const result = await port.updateTimeBlockIfRevision(operationKey, blockId, expectedRevision, patch, { ...block, ...expected });
+    if (result.conflict) return receipt("conflict", { operationKey, current: result.block, reason: result.reason });
     return receipt(result.duplicate ? "duplicate" : "committed", { operationKey, block: result.block });
   });
+  if (outcome.status === "unknown" && port.capabilities?.conditionalUpdate === false) {
+    outcome.blockCheck = { blockId, revision: expectedRevision + 1, patch };
+  }
+  return outcome;
 }
 
 const validDate = (v) => v === null || (typeof v === "string" && toLocalDate(v) === v);
@@ -325,7 +330,17 @@ export async function recordReview(port, actor, { projectId, conclusion, nextRev
 }
 
 /** After an `unknown` receipt: ask storage what actually happened. */
-export async function reconcile(port, operationKey) {
+export async function reconcile(port, operationKey, blockCheck) {
+  if (blockCheck) {
+    const block = await port.getTimeBlock(blockCheck.blockId);
+    // A later update replaces the only receipt on the row. Its absence
+    // cannot prove that the earlier request failed.
+    if (block?.lastOperationKey !== operationKey || block.revision !== blockCheck.revision ||
+        snapshotMismatch(block, blockCheck.patch).length) {
+      return receipt("unknown", { operationKey, reason: "block_unconfirmed", blockCheck });
+    }
+    return receipt("duplicate", { operationKey, block });
+  }
   const found = await port.findOperation(operationKey);
   if (!found) return receipt("not_committed", { operationKey });
   return receipt("duplicate", { operationKey, ...found });

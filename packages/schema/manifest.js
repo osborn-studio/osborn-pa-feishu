@@ -561,6 +561,18 @@ export const MANIFEST = {
           "note": "operation_key of the last applied update; lets a retried update be recognised as already applied"
         },
         {
+          "logical": "edit_intent",
+          "type": "text",
+          "system": true,
+          "profile": "F1"
+        },
+        {
+          "logical": "edit_lease",
+          "type": "text",
+          "system": true,
+          "profile": "F1"
+        },
+        {
           "logical": "source",
           "type": "select",
           "options": [

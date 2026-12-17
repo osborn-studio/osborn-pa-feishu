@@ -7,6 +7,9 @@ export const REASON_MESSAGES = Object.freeze({
   member_inactive: "账号已停用，请联系管理员",
   revision_conflict: conflict,
   conflict,
+  block_busy: "另一处正在保存，请稍后刷新再试。若保存中断，请等 30 秒再试",
+  block_changed: "保存时安排有变动，请核对最新内容再操作",
+  block_unconfirmed: "无法确认这次保存，请核对时间安排表中的最新记录",
   project_conflict: "项目版本冲突，未覆盖项目日期",
   project_update_unconfirmed: "项目日期更新未确认，请刷新查看",
   operation_key_required: "缺少操作标识，请刷新后重试",
@@ -58,9 +61,9 @@ export function reasonMessage(reason) {
 // Keep the original receipt intact for reconciliation. SDK errors can include
 // raw identifiers and should never be copied into a log or a dialog.
 export function receiptReason(r) {
-  if (r.status === "unknown") return reasonMessage("unknown");
+  if (r.status === "unknown") return reasonMessage(r.reason === "block_unconfirmed" ? r.reason : "unknown");
   if (r.conflicts?.length) return `${r.conflicts.length} 个${reasonMessage(r.conflicts[0].reason)}`;
-  if (r.status === "conflict") return reasonMessage("conflict");
+  if (r.status === "conflict") return reasonMessage(["block_busy", "block_changed"].includes(r.reason) ? r.reason : "conflict");
   if (r.reason || r.status === "rejected") return reasonMessage(r.reason);
   if (r.failed) return "部分安排未生成，请刷新补齐";
   if (r.created) return `生成 ${r.created} 个安排`;

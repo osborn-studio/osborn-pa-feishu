@@ -116,6 +116,8 @@
         { "logical": "recurrence_exception", "type": "select", "options": ["moved", "cancelled"], "system": true, "profile": "F1" },
         { "logical": "operation_key", "type": "text", "required": true, "system": true, "unique_required": true },
         { "logical": "last_operation_key", "type": "text", "system": true, "note": "operation_key of the last applied update; lets a retried update be recognised as already applied" },
+        { "logical": "edit_intent", "type": "text", "system": true, "profile": "F1" },
+        { "logical": "edit_lease", "type": "text", "system": true, "profile": "F1" },
         { "logical": "source", "type": "select", "options": ["workbench_drag", "workbench_form", "cli", "agent", "generator", "import"], "system": true },
         { "logical": "revision", "type": "number", "system": true, "default": 1 },
         { "logical": "sample_key", "type": "text", "system": true }

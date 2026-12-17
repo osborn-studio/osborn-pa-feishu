@@ -1335,3 +1335,41 @@ test("dragging uses the displayed revision and rescheduling a fresh block keeps 
   assert.equal(moved.startMs, Date.parse("2026-12-14T07:00:00+08:00"));
   assert.equal(moved.endMs - moved.startMs, duration);
 });
+
+test("a busy block offers refresh and a late same-revision overwrite corrects the receipt", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { block } = await port.createTimeBlockOnce("key", {
+    title: "合成安排", ownerId: "viewer", startMs: Date.now(), endMs: Date.now() + 3600000,
+  });
+  const { timeBlocks: { table, fields } } = await port.loadSchema();
+  const set = (key, text) => table.setRecord(block.id, { fields: { [fields.get(key).id]: [{ text }] } });
+  await set("edit_lease", `${Date.now() + 30000}:other`);
+  const { nodes, buttons } = await openPage(base, "block-busy");
+  const grid = nodes["#grid"];
+  const log = nodes["#log"];
+  const drag = async () => {
+    const data = new Map();
+    const dataTransfer = { setData: (key, value) => data.set(key, value), getData: (key) => data.get(key) };
+    grid.querySelector("button").ondragstart({ dataTransfer });
+    const slot = grid.querySelector(".slot");
+    await slot.ondrop({ currentTarget: slot, dataTransfer, preventDefault() {} });
+    await settled();
+  };
+  await drag();
+  assert.equal((await port.getTimeBlock(block.id)).revision, 1);
+  assert.match(log.textContent, /另一处正在保存/);
+  await set("edit_lease", "");
+  await set("title", "新安排");
+  await button(log, "刷新安排").onclick();
+  assert.match(grid.textContent, /新安排/);
+  await drag();
+  assert.match(log.textContent, /已保存/);
+  await set("last_operation_key", "another-writer");
+  await buttons.today.onclick();
+  assert.match(log.textContent, /同一版本被另一处修改/);
+  assert.doesNotMatch(log.textContent, /已保存/);
+});
