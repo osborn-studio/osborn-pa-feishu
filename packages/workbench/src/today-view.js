@@ -107,7 +107,7 @@ function focusSection(document, { focus, others, more, hiddenCount }, { viewer, 
   return section;
 }
 
-function blockTime(block, today, tz) {
+export function blockTime(block, today, tz) {
   if (block.allDay) return "全天";
   const time = (ms) => {
     const { date, hour, minute } = wallParts(ms, tz);
@@ -168,6 +168,9 @@ export function createTodayView(document, options) {
   const header = element(document, "header", "todayHeader");
   header.append(element(document, "h1", "", `${month}月${day}日 周${"日一二三四五六"[weekdayOf(today)]}`),
     element(document, "span", "todayMeta", `目标 ${focus.count} · 计划 ${planned} · 待复盘 ${due.length}`));
+  if (options.onDayClose && uiCapabilities(viewer).canWrite) {
+    header.append(button(document, "日结清单", options.onDayClose));
+  }
   const sections = element(document, "div", "viewSections");
   const queue = createReviewQueue(document, due, true, today, canRecord ? onRecord : null);
   const hint = accessHint(viewer, "today");

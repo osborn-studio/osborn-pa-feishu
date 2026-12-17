@@ -199,7 +199,7 @@ export function createMemoryPort(seed = {}, options = {}) {
       }
       const current = blocks.get(id);
       if (current.revision !== expectedRevision || snapshotMismatch(current, expected).length) return { conflict: true, block: clone(current) };
-      const next = { ...current, ...patch, revision: current.revision + 1 };
+      const next = { ...current, ...patch, lastOperationKey: operationKey, revision: current.revision + 1 };
       blocks.set(id, next);
       operations.set(operationKey, id);
       save();

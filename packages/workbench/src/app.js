@@ -24,6 +24,7 @@ import { reasonMessage, receiptReason } from "./reasons.js";
 import { createQuadrantMatrix, appendPriorityControl } from "./quadrant.js";
 import { createProjectCard, rankProjects } from "./project-card.js";
 import { createReviewForm, createReviewView } from "./review-view.js";
+import { createDayCloseView, openDayClose } from "./day-close-view.js";
 import { createTodayView } from "./today-view.js";
 import { ACTORS, buildSeed, upgradePreview } from "./seed.js";
 import { createBaseSdkPort, withTimeout, loadBitable, embeddedBitable } from "./base-sdk-port.js";
@@ -736,6 +737,7 @@ async function renderReviews(version) {
 
 const focusKey = (userId, date) => `focus:${userId}:${date}`;
 const temporaryPins = new Map();
+let closing = null;
 
 async function renderToday(version) {
   const list = $("#today");
@@ -746,6 +748,15 @@ async function renderToday(version) {
   ]);
   if (version !== renderVersion) return;
   const key = focusKey(viewer.userId, today);
+  if (closing && closing.today === today && closing.viewerId === viewer.userId && uiCapabilities(viewer).canWrite) {
+    list.replaceChildren(createDayCloseView(document, {
+      goals, blocks, projects, viewer, today, tz: TZ, seriesAvailable, goalUpdatesAvailable, port,
+      state: closing, refresh: render, active: () => version === renderVersion,
+      back: () => { closing = null; return render(); },
+    }));
+    return;
+  }
+  closing = null;
   let pinnedId = temporaryPins.get(key);
   if (!temporaryPins.has(key)) {
     try { pinnedId = localStorage.getItem(key); } catch { /* Storage may be disabled in the host. */ }
@@ -753,6 +764,12 @@ async function renderToday(version) {
   const show = () => list.replaceChildren(createTodayView(document, {
     ...projectFeatures, goals, blocks, projects, reviews, viewer, today, tz: TZ, pinnedId, seriesAvailable,
     temporaryPin: temporaryPins.has(key),
+    onDayClose: async () => {
+      const instance = MODE === "base" ? (await port.loadSchema()).goals.id : "preview";
+      if (version !== renderVersion) return;
+      closing = openDayClose(instance, viewer.userId, today);
+      return render();
+    },
     onSchedule: openForm, onMove: openMoveForm, onRecord: openReview, onWorkbench: () => switchView("workbench"),
     onComplete: (block) => runBlockAction(block, completeBlock, viewer.userId),
     onCancel: (block) => runBlockAction(block, cancelBlock, viewer.userId),

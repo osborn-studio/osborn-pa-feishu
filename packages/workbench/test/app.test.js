@@ -901,6 +901,39 @@ test("local focus persists only for that user and instance date and resets on an
   assert.equal(storage.get(key), original);
 });
 
+test("day close at 320px keeps or moves each item independently and never completes the linked goal", async (t) => {
+  const now = Date.parse("2026-12-16T01:00Z");
+  t.mock.method(Date, "now", () => now);
+  const { base } = emptyBase();
+  await applyBaseSetup(base, MANIFEST, { timezone: "America/Los_Angeles" });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { goal } = await port.createGoalOnce("g", { title: "写提案", ownerId: "viewer", bucket: "today" });
+  const { block } = await port.createTimeBlockOnce("b", {
+    title: "撰写", ownerId: "viewer", goalId: goal.id, startMs: now, endMs: now + 1800000,
+  });
+  const { nodes } = await openPage(base, "day-close", 320);
+  const list = nodes["#today"];
+  await button(list, "日结清单").onclick();
+  assert.match(list.textContent, /12-15 日结清单.*待处理目标 · 1.*待处理时间块 · 1.*明日 07:00–07:30/);
+  await button(list, "留在今天").onclick();
+  assert.match(list.textContent, /还有 1 项待决定/);
+  assert.match(list.textContent, /写提案.*已留在今天/);
+  const move = button(list, "挪到明天");
+  await Promise.all([move.onclick(), move.onclick()]);
+  assert.match(list.textContent, /今天的清单已核对完/);
+  assert.match(list.textContent, /未排目标 · 1.*已留在今天.*明日安排 12-16 · 1.*撰写/);
+  assert.equal((await port.getTimeBlock(block.id)).revision, 2);
+  assert.deepEqual(await port.getGoal(goal.id), goal);
+  await button(list, "撤销保留").onclick();
+  await button(list, "挪到明天").onclick();
+  assert.match(list.textContent, /明日目标 · 1.*写提案.*已排时间.*今日完成目标 · 0/);
+  assert.equal((await port.getGoal(goal.id)).status, "not_started");
+  await button(list, "返回今日").onclick();
+  assert.ok(button(list, "日结清单"));
+  assert.equal((await port.listTimeBlocks()).length, 1);
+});
+
 test("Base Today refreshes after shift and generation, reuses both forms and writes only the chosen block", async (t) => {
   t.mock.method(Date, "now", () => Date.parse("2026-12-16T01:00Z")); // Dec 15 in this instance
   const { base } = emptyBase();

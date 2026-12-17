@@ -178,7 +178,8 @@ export function snapshotMismatch(block, expected) {
 // used for the shift and its write permission against the original goal.
 export function goalSnapshotChanged(goal, expected) {
   if (!expected) return false;
-  const fields = ["bucket", "lastShiftDate", "status", "archived", "ownerId", "projectId", "visibility"];
+  const fields = ["bucket", "lastShiftDate", "status", "archived", "ownerId", "projectId", "visibility",
+    "firstCompletedAt", "completedAt", "title"];
   if (fields.some((key) => goal[key] !== expected[key])) return true;
   const before = expected.assigneeIds || [];
   const after = goal.assigneeIds || [];
