@@ -169,7 +169,8 @@ export async function completeBlock(port, actor, { blockId, expectedRevision, op
 /** Fields of `expected` that differ from `block` (empty when it still matches). */
 export function snapshotMismatch(block, expected) {
   if (!expected || !block) return [];
-  return ["startMs", "endMs", "state", "title", "ownerId", "seriesId", "occurrenceKey", "recurrenceException"]
+  return ["startMs", "endMs", "state", "title", "ownerId", "seriesId", "occurrenceKey", "recurrenceException",
+    "allDay", "allDayStart", "allDayEnd", "timezone", "goalId", "lastOperationKey"]
     .filter((k) => k in expected && expected[k] !== block[k]);
 }
 
