@@ -27,3 +27,6 @@ visibility; schedules as 陈一 and 周航, creates a goal as 周航 and checks 
 - Policy here is the product's recommended semantics, not proof Feishu
   enforces it (see `packages/rules/src/policy.js`): private goals are still
   readable by an instance admin.
+- Since PR #4 (D-11) the guest hint is 工作台只向访客展示已共享的内容 and the hidden-goal
+  count reads 工作台未向你展示 N 个目标 (was 访客只能查看共享给你的内容 / 有 N 个目标你没有查看权限).
+  项目中心 and 复盘 use the same guest hint (projects: 工作台未向你展示这些项目).

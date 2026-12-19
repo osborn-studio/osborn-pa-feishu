@@ -11,7 +11,11 @@ other, plus quick-add.
 - Drag an existing block to another slot -> reschedule, same duration; receipt 改时间…已保存 (called 改期 before 2e835cb).
 - `安排…` dialog (date, start, end) -> block (`workbench_form`); validation
   (结束时间要晚于开始时间; reasons are shown in Chinese since 2e835cb), 取消, double submit reuses one operation key.
-- 新建目标 form: title (required), bucket, 私有 checkbox.
+- 新建目标 form: title (required), bucket. The 私有 checkbox was removed by D-11
+  (PR #4, ba98ab1): new goals get the default visibility `project`.
+- D-11 sharing guide above the views (PR #4): collapsed
+  共享表只录可共享事项 · 私密事项另建个人 Base, expands to the reason and 3 steps for a
+  personal Base. The seeded private goal shows 工作台限制展示，源表权限不变.
 - 目标看板 (grouped by bucket) vs 轻重缓急 (2x2 quadrant matrix since 75b3be8, see [planning.md](planning.md)); 上一周 / 下一周.
 - Goals the viewer may not schedule show 只读 and cannot be dragged or arranged (since 2e835cb).
 - 故障注入 -> 重置合成数据.

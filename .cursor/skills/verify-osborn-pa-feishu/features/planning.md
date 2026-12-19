@@ -29,3 +29,6 @@ that a cancelled occurrence is not regenerated; weekly series with an end date.
   after that is done through the UI.
 - "全部" applies from today; cancelled occurrences stay stored as `cancelled`.
 - Goals the viewer may not schedule (周航's g5 for 林晓) are not shifted by them.
+- On Sunday, tomorrow and the day after are in next week. drive.py moves the
+  calendar to the week of the occurrence before clicking it (`show_week_of`);
+  before 2026-12-20 the series edit from tomorrow crashed on Sundays.

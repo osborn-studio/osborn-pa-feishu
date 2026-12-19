@@ -24,3 +24,7 @@ conclusion, saves 验证复盘结论, then checks 复盘, 项目中心 and 今�
 
 - Seed reviews are dated relative to today (r2 新品试点 9 days ago, next review 2 days ago).
 - After recording, 新品试点 moves to 即将复盘; later permission checks look there.
+- The score after recording depends on the weekday: 动态紧急度 is capped at 100, so
+  dropping 复盘逾期压力 from 6 to 0 lowers 新品试点 from 85 to 84 only Mon-Wed; Thu-Sun
+  the 截止压力 keeps it capped and the score stays 85. drive.py computes the
+  expected score from the rule (priority.js) instead of hard-coding 84.
