@@ -619,6 +619,100 @@ const submitDialog = async (form) => {
   await settled();
 };
 
+async function focusPage(t, name) {
+  const time = (hhmm) => Date.parse(`2026-12-17T${hhmm}:00+08:00`);
+  t.mock.method(Date, "now", () => time("09:40"));
+  const { base } = emptyBase({ pageLimit: 1 });
+  await applyBaseSetup(base, MANIFEST, { timezone: "Asia/Shanghai" });
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  for (const title of ["写提案", "看报告"]) await port.createGoalOnce(title, { title, ownerId: "viewer", bucket: "today" });
+  await port.createTimeBlockOnce("other", {
+    ownerId: "other", title: "不显示", startMs: time("09:00"), endMs: time("20:00"),
+  });
+  const add = (key, start, end) => port.createTimeBlockOnce(key, {
+    ownerId: "viewer", title: "例会", startMs: time(start), endMs: time(end),
+  });
+  await add("before", "10:00", "11:00");
+  const { nodes } = await openPage(base, name, 320);
+  const table = (await port.loadSchema()).timeBlocks.table;
+  return { nodes, add, port, table, form: nodes["#scheduleForm"], today: nodes["#today"] };
+}
+
+test("320px focus preview reads every page, rechecks changes and saves one edited block on confirmation", async (t) => {
+  const { nodes, today, add, table, port, form } = await focusPage(t, "focus-slot");
+  assert.equal(today.querySelectorAll("button").filter((b) => b.textContent === "找空档").length, 1);
+  await button(today, "找空档").onclick();
+  assert.match(nodes["#slotHint"].textContent, /10:00–11:00.*11:00–11:30/);
+  assert.doesNotMatch(nodes["#slotHint"].textContent, /不显示|20:00/);
+  assert.equal(nodes["#repeatFrequency"].disabled, true);
+  assert.equal(form.date.readOnly, true);
+  await nodes["#slot60"].onclick();
+  assert.deepEqual([form.start.value, form.end.value], ["11:00", "12:00"]);
+  assert.equal(table.records.size, 2);
+  await add("race", "11:55", "12:10");
+  await submitDialog(form);
+  assert.match(nodes["#formError"].textContent, /已有安排/);
+  assert.ok(nodes["#form"].open);
+  assert.equal(table.records.size, 3);
+  await nodes["#slot60"].onclick();
+  assert.deepEqual([form.start.value, form.end.value], ["12:10", "13:10"]);
+  form.start.value = "12:15";
+  form.end.value = "13:15";
+  await Promise.all([submitDialog(form), submitDialog(form)]);
+  assert.equal(table.records.size, 4);
+  assert.equal(nodes["#form"].open, false);
+  assert.match(today.textContent, /12:15–13:15 · 计划/);
+  const saved = (await port.listTimeBlocks()).at(-1);
+  assert.equal(saved.ownerId, "viewer");
+  assert.equal(saved.title, (await port.getGoal(saved.goalId)).title);
+  assert.equal(saved.source, "workbench_form");
+});
+
+test("the last slot lookup wins even when a slower first read finishes after it", async (t) => {
+  const { nodes, today, table, form } = await focusPage(t, "focus-late");
+  const read = table.getRecords;
+  let release;
+  table.getRecords = () => new Promise((resolve) => { release = resolve; });
+  const first = button(today, "找空档").onclick();
+  await settled();
+  assert.ok(nodes["#formSubmit"].disabled);
+  table.getRecords = read;
+  await nodes["#slot60"].onclick();
+  await nodes["#slot30"].onclick();
+  release({ records: [], hasMore: false });
+  await first;
+  assert.deepEqual([form.start.value, form.end.value], ["11:00", "11:30"]);
+  assert.equal(table.records.size, 2);
+});
+
+test("failed, denied and full slot reads disable save without trapping cancel or affecting manual scheduling", async (t) => {
+  const { nodes, today, table, form, add } = await focusPage(t, "focus-error");
+  const read = table.getRecords;
+  table.getRecords = async () => { throw Error("permission denied private data"); };
+  await button(today, "找空档").onclick();
+  assert.match(nodes["#slotHint"].textContent, /权限/);
+  assert.doesNotMatch(nodes["#slotHint"].textContent, /private/);
+  assert.equal(nodes["#formSubmit"].disabled, true);
+  table.getRecords = async () => { throw Error("network"); };
+  await nodes["#slot30"].onclick();
+  assert.match(nodes["#slotHint"].textContent, /读取失败/);
+  table.getRecords = read;
+  await add("full", "11:00", "22:00");
+  await nodes["#slot30"].onclick();
+  assert.match(nodes["#slotHint"].textContent, /没有连续 30 分钟/);
+  assert.equal(nodes["#formSubmit"].disabled, true);
+  await submitDialog(form);
+  assert.equal(table.records.size, 3);
+  nodes["#form"].oncancel({ preventDefault: assert.fail });
+  nodes["#form"].close();
+  button(today, "安排…").click();
+  assert.equal(nodes["#slotPicker"].hidden, true);
+  assert.equal(form.date.readOnly, false);
+  assert.equal(form.start.disabled, false);
+  assert.equal(nodes["#formSubmit"].disabled, false);
+});
+
 test("schedule form, calendar marker and occurrence popover edit and cancel in a Base", async (t) => {
   t.mock.method(Date, "now", () => Date.parse("2026-11-02T01:00:00Z"));
   const { port, nodes, card } = await priorityPage("series");
@@ -1112,7 +1206,7 @@ test("blocked device storage keeps the pin on the open page and explains the lim
   const page = nodes["#today"];
   button(page, "设为焦点").click();
   assert.match(page.textContent, /关闭页面后会失效/);
-  assert.equal(document.activeElement, button(page, "安排…"));
+  assert.equal(document.activeElement, button(page, "找空档"));
   await buttons.workbench.onclick();
   await buttons.today.onclick();
   assert.match(page.querySelector(".focusGoal").textContent, /^B/);

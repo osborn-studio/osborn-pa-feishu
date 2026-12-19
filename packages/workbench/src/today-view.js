@@ -81,6 +81,7 @@ function focusSection(document, { focus, others, more, hiddenCount }, { viewer, 
     info.append(element(document, "strong", "", goal.title || "未命名目标"),
       element(document, "div", "todayMeta", `${goal.tier} · ${quadrantLabel(goal.quadrant)}`));
     row.append(info);
+    if (goal === focus && goal.schedulable) row.append(button(document, "找空档", () => onSchedule(goal, { findSlot: true })));
     if (goal.schedulable) row.append(button(document, "安排…", () => onSchedule(goal)));
     else markGoalReadOnly(document, row, viewer);
     if (goal.schedulable && onCompleteGoal) row.append(button(document, "完成目标", () => onCompleteGoal(goal)));

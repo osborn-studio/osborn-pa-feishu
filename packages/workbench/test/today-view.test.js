@@ -178,7 +178,7 @@ test("today renders literal titles, localized times and states, and fires only t
   assert.match(page.textContent, /其他成员今天有 1 段忙碌/);
   assert.doesNotMatch(page.textContent, /不可透露/);
   assert.equal(byTag(page, "s")[0].textContent, "晚会");
-  assert.deepEqual(byTag(page, "button").map((b) => b.textContent), ["安排…", "完成", "取消", "记录复盘"]);
+  assert.deepEqual(byTag(page, "button").map((b) => b.textContent), ["找空档", "安排…", "完成", "取消", "记录复盘"]);
   button(page, "安排…").onclick();
   button(page, "记录复盘").onclick();
   await Promise.all([button(page, "完成").onclick(), button(page, "取消").onclick()]);
