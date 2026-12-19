@@ -1,6 +1,6 @@
 {
   "name": "@osborn-pa/sidebar",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Osborn PA workbench as a Feishu Base sidebar extension (marketplace build). Single-file bundle with the Base JS SDK included.",
   "license": "UNLICENSED",

@@ -1,6 +1,6 @@
 {
   "name": "osborn-pa-feishu",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Osborn PA business capabilities (goals, projects, workbench scheduling) as an installable Feishu Base product. Phase 1 prototype.",
   "type": "module",
