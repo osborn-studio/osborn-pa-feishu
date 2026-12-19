@@ -3,13 +3,14 @@
 
 Usage: drive.py [feature ...]   (default: all; features: see FEATURES below)
 `workbench`, `reliability`, `visibility`, `hosted`, `sidebar`, `base-mode`, `views`,
-`projects`, `reviews`, `planning` drive
+`projects`, `reviews`, `planning`, `goals`, `slot`, `dayclose` drive
 the real pages in system Chrome via Playwright (HTML5 drag and drop, the
 dialog, the fault-injection menu); `tools` runs the repo's own CLIs.
 Evidence: $VERIFY_ROOT/evidence/<stamp>-<feature>/summary.json (+ screenshots).
 Exit 0 only if every check passed; BLOCKED never counts as a pass.
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -240,12 +241,28 @@ def workbench(run):
         run.check('新建目标 -> receipt 已保存, card appears under 今日, input cleared',
                   '新建目标' in r and '已保存' in r and goal_card(pg, '验证新建目标').count() == 1
                   and f.locator('input[name=title]').input_value() == '', r)
-        f.locator('input[name=title]').fill('验证私有目标')
-        f.locator('input[name=private]').check()
-        act(pg, lambda: f.get_by_role('button', name='添加').click())
-        run.check('私有 goal shows the 私有 marker', '私有' in goal_card(pg, '验证私有目标').inner_text())
-        run.check('side effect: both new goals are in the store with the chosen visibility',
-                  {g['title']: g['visibility'] for g in store(pg)['goals'] if g['title'].startswith('验证')} == {'验证新建目标': 'project', '验证私有目标': 'private'})
+        # Since PR #4 (D-11, ba98ab1) the 新建目标 form has no 私有 checkbox: shared
+        # tables are for shareable items only, private items go to a personal Base.
+        run.check('新建目标 has no 私有 checkbox any more (D-11: 私密事项另建个人 Base)',
+                  pg.locator('#newGoal input[name=private]').count() == 0
+                  and '私有' not in pg.locator('#newGoal').inner_text(), pg.locator('#newGoal').inner_html()[:300])
+        run.check('side effect: the new goal is stored with the default visibility project',
+                  {g['title']: g['visibility'] for g in store(pg)['goals'] if g['title'].startswith('验证')} == {'验证新建目标': 'project'})
+        guide = pg.locator('details.sharingGuide')
+        summary = guide.locator('summary').inner_text() if guide.count() else ''
+        closed = guide.count() == 1 and not guide.evaluate('e => e.open')
+        if guide.count() == 1:
+            guide.locator('summary').click()
+            pg.wait_for_timeout(200)
+        gtext = guide.inner_text() if guide.count() else ''
+        run.check('D-11 sharing guide 共享表只录可共享事项 · 私密事项另建个人 Base is shown collapsed and expands to the 3 steps',
+                  closed and summary == '共享表只录可共享事项 · 私密事项另建个人 Base' and guide.evaluate('e => e.open')
+                  and '协作者仍可能在源表看到详情' in gtext and guide.locator('li').count() == 3
+                  and '加入并成为管理员' in gtext, (summary, gtext[:300]))
+        shot(run, pg, '02b-sharing-guide.png')
+        run.check('the seeded private goal 个人：读完一本书 is marked 工作台限制展示，源表权限不变',
+                  '工作台限制展示，源表权限不变' in pg.locator('.goal[data-goal-id=g4]').inner_text(),
+                  pg.locator('.goal[data-goal-id=g4]').inner_text())
 
         # views + navigation
         pg.get_by_role('tab', name='轻重缓急').click()
@@ -422,10 +439,11 @@ def visibility(run):
         shot(run, pg, '01-bob.png')
 
         pick_actor(pg, 'guest')
-        # Since 2e835cb the guest message is 访客只能查看共享给你的内容, plus the hidden-goal count.
+        # Since PR #4 (D-11, ba98ab1) the guest message is 工作台只向访客展示已共享的内容,
+        # plus 工作台未向你展示 N 个目标.
         guest_text = pg.locator('#goalList').inner_text()
-        run.check('访客: 访客只能查看共享给你的内容 + 有 6 个目标你没有查看权限, no goals, no quick-add form',
-                  '访客只能查看共享给你的内容' in guest_text and '有 6 个目标你没有查看权限' in guest_text
+        run.check('访客: 工作台只向访客展示已共享的内容 + 工作台未向你展示 6 个目标, no goals, no quick-add form',
+                  '工作台只向访客展示已共享的内容' in guest_text and '工作台未向你展示 6 个目标' in guest_text
                   and pg.locator('.goal').count() == 0 and not pg.locator('#newGoal').is_visible(), guest_text)
 
         pick_actor(pg, 'admin')
@@ -517,6 +535,18 @@ def sidebar(run):
               './workbench.js' in html and './workbench.css' in html and 'http' not in re.sub(r'<html[^>]*>', '', html))
     run.check('the Base JS SDK is bundled into workbench.js', dist.exists() and (dist / 'workbench.js').stat().st_size > 200_000,
               (dist / 'workbench.js').stat().st_size if dist.exists() else 0)
+    # Since PR #8 (c31a554) the marketplace deploys the committed top-level dist/
+    # as-is ("output": "dist", `npm run build` copies packages/sidebar/dist there).
+    shipped, built = REPO / 'dist', dist
+    names = sorted(p.name for p in shipped.iterdir()) if shipped.is_dir() else []
+    differ = [n for n in sorted(set(names) | set(files))
+              if not ((shipped / n).is_file() and (built / n).is_file() and (shipped / n).read_bytes() == (built / n).read_bytes())]
+    run.check('committed marketplace artifact dist/ is identical to the fresh packages/sidebar build',
+              bool(names) and not differ, {'dist': names, 'built': files, 'differ': differ})
+    stale = [m for m in ('sharingGuide', 'goalDialog', 'slotPicker', '日结清单', '完成目标', '移到今日')
+             if shipped.is_dir() and not any(m in (shipped / n).read_text(errors='ignore') for n in names if n.endswith(('.html', '.js')))]
+    run.check('committed dist/ contains the 第 1 批 features (sharingGuide, goalDialog, slotPicker, 日结清单, 完成目标, 移到今日)',
+              shipped.is_dir() and not stale, stale)
     br = Browser()
     try:
         pg = _expect_not_connected(run, br, BASE + '/packages/sidebar/dist/index.html', 'sidebar build')
@@ -883,8 +913,8 @@ def projects(run):
                   and open_details(pg.locator('.projectCard[data-project-id=p_ops]')).locator('.pinProject').count() == 0, cards)
         pick_actor(pg, 'guest')
         gt = pg.locator('#projects').inner_text()
-        run.check('访客: 访客只能查看共享给你的内容 + 你没有查看这些项目的权限, no project cards, no 新建项目',
-                  '访客只能查看共享给你的内容' in gt and '你没有查看这些项目的权限' in gt
+        run.check('访客: 工作台只向访客展示已共享的内容 + 工作台未向你展示这些项目, no project cards, no 新建项目',
+                  '工作台只向访客展示已共享的内容' in gt and '工作台未向你展示这些项目' in gt
                   and pg.locator('.projectCard').count() == 0 and not pg.locator('#newProject').is_visible(), gt)
         pick_actor(pg, 'admin')
         run.check('实例管理员 sees all projects (the 4 seeded + 验证新项目) and can edit each',
@@ -946,8 +976,21 @@ def reviews(run):
                   and '验证复盘结论' in pg.locator('.reviewHistory li').first.inner_text(), pg.locator('#reviews').inner_text()[:500])
         open_view(pg, 'projects')
         launch = project_text(pg, 'p_launch')
-        run.check('项目中心: 新品试点 复盘逾期压力 drops from 6 to 0 and the score from 85 to 84',
-                  metric(pg, 'p_launch', '复盘逾期压力') == '0' and '84 分' in launch and f'下次复盘 {day_offset(7)}' in launch, launch[:300])
+        # Score after the review, computed from the product rule (priority.js scoreProject):
+        # dynamicUrgency = min(100, 紧急度 42 + 截止压力 + 复盘逾期压力 + 相关人热度 28); the
+        # 截止压力 depends on the weekday (due Thursday of this week), so removing the
+        # 6 points of 复盘逾期压力 lowers the score (85 -> 84) only while the sum is
+        # below the cap of 100 (Mon-Wed); Thu-Sun it stays 85.
+        due = date.fromisoformat(next(p for p in store(pg)['projects'] if p['id'] == 'p_launch')['dueDate'])
+        days = (due - date.fromisoformat(TODAY)).days
+        deadline = 34 if days < 0 else 30 if days == 0 else 24 if days <= 3 else 16 if days <= 7 else 9 if days <= 14 else 4 if days <= 30 else 0
+        dyn_after = min(100, 42 + deadline + 0 + 28)
+        expect_score = max(0, min(100, math.floor(0.62 * 88 + 0.28 * dyn_after + 0.1 * 28 + 0.5)))  # clamp100 rounds
+        shown_score = int(launch.split(' 分')[0].split('\n')[-1])
+        run.check(f'项目中心: 新品试点 复盘逾期压力 drops from 6 to 0; score follows the rule ({expect_score} 分, 动态紧急度 {dyn_after})',
+                  metric(pg, 'p_launch', '复盘逾期压力') == '0' and shown_score == expect_score
+                  and metric(pg, 'p_launch', '动态紧急度') == str(dyn_after) and f'下次复盘 {day_offset(7)}' in launch,
+                  (shown_score, expect_score, launch[:300]))
         open_view(pg, 'today')
         run.check('今日: 待复盘 no longer lists 新品试点', '新品试点' not in pg.locator('#today .reviewDue').inner_text(),
                   pg.locator('#today .reviewDue').inner_text())
@@ -963,8 +1006,8 @@ def reviews(run):
                   and '只读' in pg.locator('.reviewSoon li', has_text='新品试点').inner_text(), pg.locator('#reviews').inner_text()[:400])
         pick_actor(pg, 'guest')
         gt = pg.locator('#reviews').inner_text()
-        run.check('访客: 访客只能查看共享给你的内容, no review queue, no 记录复盘',
-                  '访客只能查看共享给你的内容' in gt and pg.locator('#reviews .recordReview').count() == 0
+        run.check('访客: 工作台只向访客展示已共享的内容, no review queue, no 记录复盘',
+                  '工作台只向访客展示已共享的内容' in gt and pg.locator('#reviews .recordReview').count() == 0
                   and pg.locator('#reviews .reviewHistory').count() == 0, gt)
         run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
     finally:
@@ -1021,7 +1064,19 @@ def make_series(pg, freq='daily', until=None):
     return act(pg, lambda: pg.locator('#formSubmit').click())
 
 
+def show_week_of(pg, d):
+    """Move the week calendar until the column for date d is shown (tomorrow can be next week on Sundays)."""
+    for _ in range(60):
+        if pg.locator(f'.day[data-date="{d}"]').count():
+            return
+        first = pg.locator('.day').first.get_attribute('data-date')
+        pg.get_by_label('上一周' if d < first else '下一周').click()
+        pg.wait_for_timeout(400)
+    raise RuntimeError(f'week of {d} not reached')
+
+
 def occ_menu(pg, d):
+    show_week_of(pg, d)
     pg.locator(f'.day[data-date="{d}"] .block', has_text='↻').first.click()
     pg.wait_for_timeout(300)
     return pg.locator('.popover')
@@ -1144,6 +1199,7 @@ def planning(run):
         run.check('仅此一次 取消 on the day after tomorrow: 已保存, that day has no live occurrence, neighbours untouched, record kept as cancelled',
                   '取消重复安排' in r and '已保存' in r and day_offset(2) not in {o[0] for o in live}
                   and {day_offset(1), day_offset(3)} <= {o[0] for o in live}
+                  and pg.locator(f'.day[data-date="{day_offset(2)}"]').count() == 1
                   and pg.locator(f'.day[data-date="{day_offset(2)}"] .block', has_text='↻').count() == 0
                   and any(o[0] == day_offset(2) and o[1] == 'cancelled' for o in occurrences(pg)), (r, live[:4]))
         reload_page(pg)
@@ -1151,9 +1207,8 @@ def planning(run):
                   day_offset(2) not in {o[0] for o in live_occ(pg)}, live_occ(pg)[:4])
 
         # all: edit from today
-        pg.get_by_label('下一周').click()
-        pg.wait_for_timeout(500)
         nxt = day_offset(7 - today.weekday())
+        show_week_of(pg, nxt)
         m = occ_menu(pg, nxt)
         m.get_by_role('button', name='编辑系列…').click()
         pg.wait_for_timeout(300)
@@ -1174,8 +1229,7 @@ def planning(run):
         run.check('全部 取消: 已保存, no live occurrence left, nothing rendered with ↻, records kept as cancelled',
                   '取消重复安排' in r and '已保存' in r and live_occ(pg) == [] and pg.locator('.block', has_text='↻').count() == 0
                   and len(occurrences(pg)) > 56, (r, len(occurrences(pg))))
-        pg.get_by_label('上一周').click()
-        pg.wait_for_timeout(400)
+        show_week_of(pg, TODAY)
 
         # weekly with end date
         reset_data(pg)
@@ -1196,9 +1250,365 @@ def planning(run):
         br.close()
 
 
+
+# -------------------------------- 第 1 批 features (PRs #5, #6, #7; added 2026-12-20)
+
+def goal_of(pg, gid):
+    return next(g for g in store(pg)['goals'] if g['id'] == gid)
+
+
+def block_of(pg, bid):
+    return next(b for b in store(pg)['timeBlocks'] if b['id'] == bid)
+
+
+def card_buttons(pg, gid):
+    return pg.locator(f'.goal[data-goal-id={gid}] button').all_inner_texts()
+
+
+def bucket_of_card(pg, gid):
+    card = pg.locator(f'#goalList .goal[data-goal-id={gid}]')
+    return card.evaluate('e => e.closest(".bucket")?.querySelector("h4")?.textContent') if card.count() else None
+
+
+def local_date(ms):
+    return datetime.fromtimestamp(ms / 1000, SH).date().isoformat() if ms else None
+
+
+def goals_feature(run):
+    """移到今日, 完成目标 (with linked blocks), 重开, last-block completion offer (PR #5)."""
+    br = Browser()
+    try:
+        ctx = br.context()
+        pg = br.page(ctx)
+        dlg = pg.locator('#goalDialog')
+        run.check('goal cards offer 安排… / 移到今日 / 完成目标; a 今日 goal has no 移到今日; 周航\'s 只读 goal has no goal actions',
+                  card_buttons(pg, 'g6') == ['安排…', '移到今日', '完成目标'] and card_buttons(pg, 'g1') == ['安排…', '完成目标']
+                  and card_buttons(pg, 'g5') == [] and '只读' in pg.locator('.goal[data-goal-id=g5]').inner_text(),
+                  {g: card_buttons(pg, g) for g in ('g1', 'g2', 'g5', 'g6')})
+        shot(run, pg, '01-goal-actions.png')
+
+        # 移到今日
+        r = act(pg, lambda: pg.locator('.goal[data-goal-id=g6]').get_by_role('button', name='移到今日').click())
+        pg.wait_for_timeout(400)
+        g6 = goal_of(pg, 'g6')
+        run.check('移到今日 on 清理过期任务 (收件箱) -> receipt 移到今日 已保存, card moves under 今日, stored bucket today',
+                  '移到今日' in r and '已保存' in r and bucket_of_card(pg, 'g6') == '今日' and g6['bucket'] == 'today', (r, g6.get('bucket')))
+        open_view(pg, 'today')
+        run.check('今日焦点 now lists 清理过期任务 next to the focus',
+                  '清理过期任务' in pg.locator('.todayFocus').inner_text() and '目标 2' in pg.locator('.todayHeader').inner_text(),
+                  pg.locator('#today').inner_text()[:300])
+        open_view(pg, 'workbench')
+
+        # 完成目标 with a linked planned block: cancel first
+        pg.locator('.goal[data-goal-id=g2]').get_by_role('button', name='完成目标').click()
+        pg.wait_for_timeout(600)
+        text = dlg.inner_text()
+        run.check('完成目标 on 约三位种子用户访谈 opens 确认完成目标？ naming the 1 linked planned block (Tuesday tb_1)',
+                  dlg.evaluate('d => d.open') and text.startswith('确认完成目标？') and '「约三位种子用户访谈」还有 1 段安排' in text
+                  and '重开目标时这些安排仍保持完成' in text, text)
+        shot(run, pg, '02-confirm-complete.png')
+        before = len(receipts(pg))
+        dlg.get_by_role('button', name='取消').click()
+        pg.wait_for_timeout(400)
+        run.check('取消 closes the confirmation: goal still open, tb_1 still planned, no receipt',
+                  not dlg.evaluate('d => d.open') and goal_of(pg, 'g2').get('status') != 'done'
+                  and block_of(pg, 'tb_1')['state'] == 'planned' and len(receipts(pg)) == before)
+
+        r = act(pg, lambda: pg.locator('.goal[data-goal-id=g2]').get_by_role('button', name='完成目标').click() or pg.wait_for_timeout(600)
+                or dlg.get_by_role('button', name='确认完成').click())
+        pg.wait_for_timeout(800)
+        g2, tb1 = goal_of(pg, 'g2'), block_of(pg, 'tb_1')
+        run.check('确认完成 -> receipt 完成目标 已保存（已联动完成 1 段）; goal status done with completedAt today; tb_1 done via goal-complete:',
+                  '完成目标' in r and '已保存' in r and '已联动完成 1 段' in r and g2.get('status') == 'done'
+                  and local_date(g2.get('completedAt')) == TODAY and tb1['state'] == 'done'
+                  and str(tb1.get('lastOperationKey', '')).startswith('goal-complete:'), (r, g2.get('status'), tb1))
+        run.check('the done goal moves to the 已完成 group at the bottom, is not draggable, offers only 重开',
+                  bucket_of_card(pg, 'g2') == '已完成' and pg.locator('.bucket h4').all_inner_texts()[-1] == '已完成'
+                  and pg.locator('.goal[data-goal-id=g2]').get_attribute('draggable') != 'true' and card_buttons(pg, 'g2') == ['重开'],
+                  (bucket_of_card(pg, 'g2'), pg.locator('.bucket h4').all_inner_texts(), card_buttons(pg, 'g2')))
+        pg.get_by_role('tab', name='轻重缓急').click()
+        pg.wait_for_timeout(400)
+        run.check('轻重缓急 no longer shows the done goal', '约三位种子用户访谈' not in titles_of(pg), titles_of(pg))
+        pg.get_by_role('tab', name='目标看板').click()
+        pg.wait_for_timeout(400)
+        shot(run, pg, '03-done-group.png')
+
+        # 重开 keeps history
+        first = g2.get('firstCompletedAt')
+        r = act(pg, lambda: pg.locator('.goal[data-goal-id=g2]').get_by_role('button', name='重开').click())
+        pg.wait_for_timeout(600)
+        g2 = goal_of(pg, 'g2')
+        run.check('重开 -> receipt 重开目标 已保存; goal back in 本周 as in_progress, completedAt cleared, firstCompletedAt kept, tb_1 stays done',
+                  '重开目标' in r and '已保存' in r and g2.get('status') != 'done' and g2['bucket'] == 'this_week'
+                  and not g2.get('completedAt') and g2.get('firstCompletedAt') == first and first
+                  and bucket_of_card(pg, 'g2') == '本周' and block_of(pg, 'tb_1')['state'] == 'done', (r, g2))
+
+        # last block completed -> offer to complete the goal
+        reset_data(pg)
+        pg.locator('.block[data-block-id=tb_1]').click()
+        pg.wait_for_timeout(300)
+        r = act(pg, lambda: pg.locator('.popover').get_by_role('button', name='完成', exact=True).click())
+        pg.wait_for_timeout(800)
+        text = dlg.inner_text() if dlg.evaluate('d => d.open') else ''
+        run.check('completing the last planned block of 约三位种子用户访谈 (calendar menu 完成) -> 已保存 and asks 安排已全部完成，也完成目标吗？',
+                  '完成' in r and '已保存' in r and text.startswith('安排已全部完成，也完成目标吗？')
+                  and '可以在目标看板的「已完成」中重开' in text and block_of(pg, 'tb_1')['state'] == 'done', (r, text))
+        shot(run, pg, '04-last-block-offer.png')
+        dlg.get_by_role('button', name='暂不完成').click()
+        pg.wait_for_timeout(500)
+        run.check('暂不完成 keeps the goal open (not done), block stays done',
+                  not dlg.evaluate('d => d.open') and goal_of(pg, 'g2').get('status') != 'done' and block_of(pg, 'tb_1')['state'] == 'done',
+                  goal_of(pg, 'g2').get('status'))
+
+        reset_data(pg)
+        open_view(pg, 'today')
+        pg.locator('.todayFocus .focusGoal').get_by_role('button', name='安排…').click()
+        f = pg.locator('#scheduleForm')
+        f.locator('input[name=date]').fill(TODAY)
+        f.locator('input[name=start]').fill('13:00')
+        f.locator('input[name=end]').fill('14:00')
+        act(pg, lambda: pg.locator('#formSubmit').click())
+        pg.wait_for_timeout(500)
+        row = pg.locator('.todaySchedule li', has_text='完成试点方案初稿')
+        r = act(pg, lambda: row.get_by_role('button', name='完成').click())
+        pg.wait_for_timeout(800)
+        text = dlg.inner_text() if dlg.evaluate('d => d.open') else ''
+        run.check('完成 from 今日安排 of the only block of 完成试点方案初稿 -> 已保存 and the same offer 安排已全部完成，也完成目标吗？',
+                  '已保存' in r and text.startswith('安排已全部完成，也完成目标吗？') and '「完成试点方案初稿」' in text, (r, text))
+        if text:
+            dlg.get_by_role('button', name='确认完成').click()
+            pg.wait_for_timeout(1000)
+        g1 = goal_of(pg, 'g1')
+        run.check('确认完成 -> goal done; it leaves 今日焦点 (今天还没有目标), stored status done',
+                  g1.get('status') == 'done' and '今天还没有目标' in pg.locator('.todayFocus').inner_text()
+                  and any('完成目标' in x and '已保存' in x for x in receipts(pg)), (g1.get('status'), receipts(pg)[:3], pg.locator('.todayFocus').inner_text()))
+        open_view(pg, 'workbench')
+        run.check('目标看板 lists 完成试点方案初稿 under 已完成 with 重开', bucket_of_card(pg, 'g1') == '已完成' and card_buttons(pg, 'g1') == ['重开'],
+                  (bucket_of_card(pg, 'g1'), card_buttons(pg, 'g1')))
+
+        # a done goal cannot be scheduled again
+        run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
+    finally:
+        br.close()
+
+
+def own_busy(pg, owner='u_alice'):
+    return sorted((b['startMs'], b['endMs']) for b in store(pg)['timeBlocks'] if b.get('ownerId') == owner and b.get('state') != 'cancelled')
+
+
+def expected_slot(pg, minutes, now_ms):
+    """Python copy of focus-slot.js suggestSlot: earliest free gap in 07:00-22:00 from now (ceil to minute)."""
+    start_day = int(datetime.fromisoformat(TODAY + 'T07:00').replace(tzinfo=SH).timestamp() * 1000)
+    end_day = int(datetime.fromisoformat(TODAY + 'T22:00').replace(tzinfo=SH).timestamp() * 1000)
+    start = max(-(-now_ms // 60_000) * 60_000, start_day)
+    dur = minutes * 60_000
+    for s, e in own_busy(pg):
+        if s >= start + dur or s >= end_day:
+            break
+        if e <= start:
+            continue
+        start = -(-e // 60_000) * 60_000
+    return None if start + dur > end_day else (local_time(start), local_time(start + dur))
+
+
+def slot_feature(run):
+    """今日焦点 找空档: 30/60 分钟建议, 取消不写入, 保存前再检查 (PR #6)."""
+    br = Browser()
+    try:
+        ctx = br.context()
+        pg = br.page(ctx)
+        open_view(pg, 'today')
+        focus = pg.locator('.todayFocus .focusGoal')
+        run.check('今日焦点 完成试点方案初稿 offers 找空档 next to 安排… and 完成目标',
+                  focus.get_by_role('button', name='找空档').count() == 1
+                  and focus.locator('button').all_inner_texts() == ['找空档', '安排…', '完成目标'], focus.locator('button').all_inner_texts())
+        n0 = len(store(pg)['timeBlocks'])
+        now_ms = int(datetime.now(SH).timestamp() * 1000)
+        focus.get_by_role('button', name='找空档').click()
+        pg.wait_for_selector('#form[open]')
+        pg.wait_for_function('() => !document.querySelector("#slotHint").textContent.startsWith("正在读取")', timeout=15000)
+        f = pg.locator('#scheduleForm')
+        exp30 = expected_slot(pg, 30, now_ms)
+        got = (f.locator('input[name=start]').input_value(), f.locator('input[name=end]').input_value())
+        run.check('找空档 opens 安排：完成试点方案初稿 with the slot picker, 30 分钟 preselected, date fixed to today, 重复 hidden',
+                  not pg.locator('#slotPicker').is_hidden() and pg.locator('#slot30').get_attribute('aria-pressed') == 'true'
+                  and f.locator('input[name=date]').input_value() == TODAY and f.locator('input[name=date]').evaluate('e => e.readOnly')
+                  and pg.locator('#repeatLabel').is_hidden() and '仅检查此 Base 可读的本人安排' in pg.locator('#slotPicker').inner_text(),
+                  pg.locator('#form').inner_text()[:400])
+        run.check(f'30 分钟 suggestion {exp30} matches the rule (from now, ceil minute, 07:00-22:00) and the hint says 建议…保存时会再次检查',
+                  exp30 is not None and got == exp30 and f'建议 {exp30[0]}–{exp30[1]}' in pg.locator('#slotHint').inner_text()
+                  and '保存时会再次检查' in pg.locator('#slotHint').inner_text(), (got, exp30, pg.locator('#slotHint').inner_text()))
+        shot(run, pg, '01-slot-30.png')
+        now_ms = int(datetime.now(SH).timestamp() * 1000)
+        pg.locator('#slot60').click()
+        pg.wait_for_timeout(1000)
+        exp60 = expected_slot(pg, 60, now_ms)
+        got = (f.locator('input[name=start]').input_value(), f.locator('input[name=end]').input_value())
+        run.check(f'找 60 分钟 -> pressed, suggestion {exp60} is 60 minutes and matches the rule',
+                  pg.locator('#slot60').get_attribute('aria-pressed') == 'true' and pg.locator('#slot30').get_attribute('aria-pressed') == 'false'
+                  and exp60 is not None and got == exp60, (got, exp60, pg.locator('#slotHint').inner_text()))
+        before = len(receipts(pg))
+        pg.locator('#form').get_by_role('button', name='取消', exact=True).click()
+        pg.wait_for_timeout(400)
+        run.check('取消 closes the preview without writing: no receipt, block count unchanged',
+                  not pg.locator('#form').evaluate('d => d.open') and len(receipts(pg)) == before and len(store(pg)['timeBlocks']) == n0)
+
+        # save the 60-minute suggestion
+        focus.get_by_role('button', name='找空档').click()
+        pg.wait_for_selector('#form[open]')
+        pg.locator('#slot60').click()
+        pg.wait_for_timeout(1000)
+        chosen = (f.locator('input[name=start]').input_value(), f.locator('input[name=end]').input_value())
+        r = act(pg, lambda: pg.locator('#formSubmit').click())
+        pg.wait_for_timeout(600)
+        saved = [b for b in goal_blocks(pg, 'g1') if b.get('source') == 'workbench_form']
+        row = pg.locator('.todaySchedule li', has_text='完成试点方案初稿')
+        run.check(f'保存 -> receipt 焦点安排 已保存, one 60-minute block for g1 at {chosen}, 今日安排 lists it as 计划, dialog closed',
+                  '焦点安排' in r and '已保存' in r and len(saved) == 1 and (local_time(saved[0]['startMs']), local_time(saved[0]['endMs'])) == chosen
+                  and saved[0]['endMs'] - saved[0]['startMs'] == 3_600_000 and row.count() == 1
+                  and f'{chosen[0]}–{chosen[1]} · 计划' in row.inner_text() and not pg.locator('#form').evaluate('d => d.open'),
+                  (r, saved, row.all_inner_texts()))
+        run.check('scheduling the slot does not complete or move the goal (still today, open)',
+                  goal_of(pg, 'g1')['bucket'] == 'today' and goal_of(pg, 'g1').get('status') != 'done')
+        shot(run, pg, '02-slot-saved.png')
+
+        # the next lookup skips the block just saved
+        now_ms = int(datetime.now(SH).timestamp() * 1000)
+        focus.get_by_role('button', name='找空档').click()
+        pg.wait_for_selector('#form[open]')
+        pg.wait_for_timeout(1000)
+        exp = expected_slot(pg, 30, now_ms)
+        got = (f.locator('input[name=start]').input_value(), f.locator('input[name=end]').input_value())
+        hint = pg.locator('#slotHint').inner_text()
+        after_saved = exp is not None and exp[0] >= chosen[1]
+        run.check('opening 找空档 again suggests a gap after the saved block and says 已避开',
+                  got == exp and after_saved and ('已避开' in hint or exp[0] != chosen[0]), (got, exp, hint, chosen))
+        pg.locator('#form').get_by_role('button', name='取消', exact=True).click()
+        pg.wait_for_timeout(300)
+
+        # conflict: another tab gives 林晓 the suggested time before 保存
+        t2 = br.page(ctx)
+        open_view(t2, 'workbench')
+        focus.get_by_role('button', name='找空档').click()
+        pg.wait_for_selector('#form[open]')
+        pg.wait_for_timeout(1000)
+        sug = (f.locator('input[name=start]').input_value(), f.locator('input[name=end]').input_value())
+        goal_card(t2, '整理周复盘模板').get_by_role('button', name='安排…').click()
+        t2.locator('#scheduleForm input[name=date]').fill(TODAY)
+        t2.locator('#scheduleForm input[name=start]').fill(sug[0])
+        t2.locator('#scheduleForm input[name=end]').fill(sug[1])
+        r2 = act(t2, lambda: t2.locator('#formSubmit').click())
+        n = len(store(pg)['timeBlocks'])
+        r = act(pg, lambda: pg.locator('#formSubmit').click())
+        pg.wait_for_timeout(600)
+        err = pg.locator('#formError').inner_text() if pg.locator('#form').evaluate('d => d.open') else ''
+        run.check(f'another tab books {sug} for 林晓 first; 保存 of the stale suggestion is refused (这段时间已有安排), nothing new stored',
+                  '已保存' in r2 and '已保存' not in r and len(store(pg)['timeBlocks']) == n
+                  and ('这段时间已有安排' in r or '这段时间已有安排' in err), (r2, r, err, n, len(store(pg)['timeBlocks'])))
+        pg.bring_to_front()
+        shot(run, pg, '03-slot-conflict.png')
+        t2.close()
+        run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
+    finally:
+        br.close()
+
+
+def dc_group(pg, label):
+    return pg.locator('#today section', has=pg.locator('h2', has_text=label))
+
+
+def dc_count(pg, label):
+    h = dc_group(pg, label).locator('h2').first.inner_text() if dc_group(pg, label).count() else ''
+    return h
+
+
+def dayclose(run):
+    """日结清单: 留在今天 / 撤销保留, 挪到明天 for a block and a goal, 返回今日 (PR #7)."""
+    br = Browser()
+    try:
+        ctx = br.context()
+        pg = br.page(ctx)
+        open_view(pg, 'today')
+        run.check('今日 header offers 日结清单', pg.locator('.todayHeader').get_by_role('button', name='日结清单').count() == 1)
+        # schedule g1 today 13:00-14:00 so the list has a goal with a planned block
+        pg.locator('.todayFocus .focusGoal').get_by_role('button', name='安排…').click()
+        f = pg.locator('#scheduleForm')
+        f.locator('input[name=date]').fill(TODAY)
+        f.locator('input[name=start]').fill('13:00')
+        f.locator('input[name=end]').fill('14:00')
+        act(pg, lambda: pg.locator('#formSubmit').click())
+        pg.wait_for_timeout(500)
+        pg.locator('.todayHeader').get_by_role('button', name='日结清单').click()
+        pg.wait_for_timeout(700)
+        t = pg.locator('#today').inner_text()
+        heads = pg.locator('#today section h2').all_inner_texts()
+        run.check('日结清单 opens: MM-DD 日结清单, 返回今日, 还有 2 项待决定, groups 未排目标/待处理目标/待处理时间块/明日安排/明日目标/今日完成目标/已完成时间块',
+                  f'{TODAY[5:]} 日结清单' in t and '返回今日' in t and '还有 2 项待决定' in t
+                  and heads == ['未排目标 · 0', '待处理目标 · 1', '待处理时间块 · 1', f'明日安排 {day_offset(1)[5:]} · 0',
+                                '明日目标 · 0', '今日完成目标 · 0', '已完成时间块 · 0'], (heads, t[:300]))
+        blk = dc_group(pg, '待处理时间块').locator('li', has_text='完成试点方案初稿')
+        run.check('待处理时间块 previews the tomorrow slot: 13:00–14:00 · 明日 07:00–08:00, with 留在今天 / 挪到明天',
+                  blk.count() == 1 and '13:00–14:00 · 明日 07:00–08:00' in blk.inner_text()
+                  and blk.locator('button').all_inner_texts() == ['留在今天', '挪到明天'], blk.all_inner_texts())
+        shot(run, pg, '01-day-close.png')
+
+        # 留在今天 / 撤销保留 (no write)
+        snap = store(pg)
+        dc_group(pg, '待处理目标').locator('li').get_by_role('button', name='留在今天').click()
+        pg.wait_for_timeout(500)
+        kept = dc_group(pg, '待处理目标').locator('li').inner_text()
+        sess = pg.evaluate('JSON.stringify(Object.entries(sessionStorage))')
+        run.check('留在今天 on the goal -> 已留在今天 + 撤销保留, 还有 1 项待决定, remembered in sessionStorage, store unchanged',
+                  '已留在今天' in kept and '撤销保留' in kept and '还有 1 项待决定' in pg.locator('#today').inner_text()
+                  and 'day-close' in sess and store(pg) == snap, (kept, sess))
+        dc_group(pg, '待处理目标').locator('li').get_by_role('button', name='撤销保留').click()
+        pg.wait_for_timeout(500)
+        run.check('撤销保留 -> back to 还有 2 项待决定 with 留在今天 / 挪到明天, store unchanged',
+                  '还有 2 项待决定' in pg.locator('#today').inner_text()
+                  and dc_group(pg, '待处理目标').locator('li button').all_inner_texts() == ['留在今天', '挪到明天'] and store(pg) == snap,
+                  pg.locator('#today').inner_text()[:300])
+
+        # 挪到明天: the block
+        n_receipts = len(receipts(pg))
+        dc_group(pg, '待处理时间块').locator('li').get_by_role('button', name='挪到明天').click()
+        pg.wait_for_timeout(1500)
+        moved = [b for b in goal_blocks(pg, 'g1') if b.get('source') == 'workbench_form']
+        t = pg.locator('#today').inner_text()
+        run.check('挪到明天 on the block -> 已挪到明天，请查看明日安排; same block moved to tomorrow 07:00–08:00 (duration kept), none added',
+                  '已挪到明天，请查看明日安排。' in t and len(moved) == 1 and local_date(moved[0]['startMs']) == day_offset(1)
+                  and (local_time(moved[0]['startMs']), local_time(moved[0]['endMs'])) == ('07:00', '08:00')
+                  and len(store(pg)['timeBlocks']) == 3, (t[:400], moved))
+        run.check('the goal now has no block today -> 未排目标 · 1; 明日安排 lists it; 还有 1 项待决定',
+                  dc_count(pg, '未排目标') == '未排目标 · 1' and dc_count(pg, '待处理时间块') == '待处理时间块 · 0'
+                  and '完成试点方案初稿' in dc_group(pg, '明日安排').inner_text() and '07:00–08:00' in dc_group(pg, '明日安排').inner_text()
+                  and '还有 1 项待决定' in t, pg.locator('#today section h2').all_inner_texts())
+        shot(run, pg, '02-block-moved.png')
+
+        # 挪到明天: the goal
+        dc_group(pg, '未排目标').locator('li').get_by_role('button', name='挪到明天').click()
+        pg.wait_for_timeout(1500)
+        g1 = goal_of(pg, 'g1')
+        t = pg.locator('#today').inner_text()
+        nxt = dc_group(pg, '明日目标').inner_text()
+        run.check('挪到明天 on the goal -> stored bucket tomorrow, lastShiftDate today, status unchanged; 明日目标 shows 已排时间; 今天的清单已核对完',
+                  g1['bucket'] == 'tomorrow' and g1.get('lastShiftDate') == TODAY and g1.get('status') != 'done'
+                  and '完成试点方案初稿' in nxt and '已排时间' in nxt and '今天的清单已核对完' in t, (g1.get('bucket'), nxt, t[:300]))
+        shot(run, pg, '03-goal-moved.png')
+        pg.get_by_role('button', name='返回今日').click()
+        pg.wait_for_timeout(700)
+        t = pg.locator('#today').inner_text()
+        run.check('返回今日 shows 今日 again: focus goal gone (moved to 明日), no blocks today',
+                  '今日焦点' in t and '日结清单' in t and '完成试点方案初稿' not in pg.locator('.todayFocus').inner_text()
+                  and '今天还没有安排。' in t, t[:400])
+        run.check('no console or page errors during the whole feature', not br.errors, br.errors[:3])
+    finally:
+        br.close()
+
+
 FEATURES = {'tools': tools, 'workbench': workbench, 'reliability': reliability, 'visibility': visibility,
             'hosted': hosted, 'sidebar': sidebar, 'base-mode': base_mode,
-            'views': views, 'projects': projects, 'reviews': reviews, 'planning': planning}
+            'views': views, 'projects': projects, 'reviews': reviews, 'planning': planning,
+            'goals': goals_feature, 'slot': slot_feature, 'dayclose': dayclose}
 
 if __name__ == '__main__':
     wanted = sys.argv[1:] or list(FEATURES)

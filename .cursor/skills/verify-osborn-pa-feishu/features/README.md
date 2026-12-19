@@ -16,6 +16,9 @@ feature; `drive.py <feature>` drives it.
 | 应用市场侧栏版 | [sidebar.md](sidebar.md) | `sidebar` | a Feishu tenant |
 | 当前多维表格模式 | [base-mode.md](base-mode.md) | `base-mode` | Feishu Base plugin host |
 | 开发工具：测试、安装计划、公开检查 | [tools.md](tools.md) | `tools` | lark-cli + test Base for live runs |
+| 移到今日、完成目标、联动完成、重开 | [goals.md](goals.md) | `goals` | - |
+| 今日焦点找空档 | [focus-slot.md](focus-slot.md) | `slot` | - |
+| 日结清单与明日安排 | [day-close.md](day-close.md) | `dayclose` | - |
 
 Not covered yet (no drive, no map file):
 
@@ -39,6 +42,17 @@ Not covered yet (no drive, no map file):
 - 周期迁移 "manual edits win" (a revision conflict during the shift is skipped):
   needs a concurrent writer between plan and write; covered by `npm test`
   (`period-shift-run.test.js`).
+- Concurrent block edits across clients (PR #3, FEI-P4-006: `block-write.js`,
+  `edit_intent` / `edit_lease`, the later receipt flip 同一版本被另一处修改，请核对最新安排,
+  and the upgrade warning 升级前请勿在多台设备上同时修改同一安排). These need the Base
+  SDK and a second client; covered by `npm test` (`block-race.test.js`) and
+  `tools/block-race/run.mjs` (simulated; `--live-f0-test-a` needs a test Base).
+- Goal completion interrupted midway (已确认联动的数量, 刷新核对) and 完成目标 refused
+  for missing rights on a linked block (linked_forbidden): need a fault or a
+  second writer between rows.
+- 找空档 after 22:00 (slot_full) or across midnight (slot_day_changed): time dependent.
+- 日结清单 with all-day / cross-midnight / series blocks, 明日无可用空档, and the
+  day-close conflict / 结果待确认 messages.
 - 取消安排 on the happy path from the block menu (only its conflict path is
   driven); 改时间… from 今日安排; archived goals; all-day blocks;
   cross-midnight display; 收起/展开目标 toggle; keyboard scheduling; dark mode;
