@@ -89,14 +89,42 @@ const newKey = (prefix) => `${prefix}:${crypto.randomUUID()}`;
 // Receipts use the same timezone as the calendar, not the browser's.
 const fmtClock = (ms) => { const p = wallParts(ms, TZ); return [p.hour, p.minute, p.second].map((n) => String(n).padStart(2, "0")).join(":"); };
 
+// A stale SDK cache can briefly show both clients their own successful
+// write. Detect a different winner of the same revision on a later refresh.
+const confirmedBlocks = new Map();
+function checkBlockReceipts(blocks) {
+  for (const block of blocks) {
+    const saved = confirmedBlocks.get(block.id);
+    if (!saved || block.revision < saved.revision) continue;
+    if (block.revision === saved.revision) {
+      if (block.lastOperationKey === saved.key) continue;
+      saved.li.className = "st-conflict";
+      saved.li.dataset.status = "conflict";
+      saved.li.textContent = `${saved.label} → 同一版本被另一处修改，请核对最新安排`;
+      $("#log").prepend(saved.li);
+    }
+    confirmedBlocks.delete(block.id);
+  }
+}
+
 function logReceipt(label, r, retry) {
   // retry() re-sends the same operation key and resolves to a receipt.
   const li = document.createElement("li");
   li.className = `st-${r.status}`;
   li.dataset.status = r.status;
   const reason = receiptReason(r);
-  const status = temporaryStore && r.status === "committed" ? "仅保存在本页" : STATUS_LABELS[r.status];
+  let status = temporaryStore && r.status === "committed" ? "仅保存在本页" : STATUS_LABELS[r.status];
+  if (r.status === "conflict" && r.reason === "block_changed") status = "版本冲突";
+  if (r.block?.lastOperationKey && r.block.lastOperationKey === r.operationKey) {
+    confirmedBlocks.set(r.block.id, { revision: r.block.revision, key: r.operationKey, li, label });
+  }
   li.textContent = `${fmtClock(Date.now())} ${label} → ${status}${reason ? `（${reason}）` : ""}`;
+  if (r.reason === "block_busy") {
+    const refresh = document.createElement("button");
+    refresh.textContent = "刷新安排";
+    refresh.onclick = () => render();
+    li.append(refresh);
+  }
   if (r.status === "unknown") {
     const viewerId = actor().userId;
     const rec = document.createElement("button");
@@ -106,19 +134,20 @@ function logReceipt(label, r, retry) {
     const settle = (x) => { if (x.status !== "unknown") { rec.disabled = again.disabled = true; } };
     rec.onclick = async () => {
       let x;
-      try { x = await reconcile(port, r.operationKey); }
+      try { x = await reconcile(port, r.operationKey, r.blockCheck); }
       catch {
         if (actor().userId === viewerId) logReceipt("对账", { status: "rejected", reason: "read_failed" });
         return;
       }
       if (actor().userId !== viewerId) return;
-      logReceipt("对账", x);
+      logReceipt("对账", x, retry);
       settle(x);
       if (x.status !== "unknown") pendingDrops.delete(r.operationKey);
       render();
     };
     again.onclick = async () => settle(await retry());
-    li.append(rec, again);
+    li.append(rec);
+    if (retry && !r.blockCheck) li.append(again);
   }
   $("#log").prepend(li);
 }
@@ -635,6 +664,7 @@ async function renderWorkbench(version) {
     port.listGoals(), port.listTimeBlocks(), port.listProjects(),
   ]);
   if (version !== renderVersion) return;
+  checkBlockReceipts(blocks);
   renderGoals(goals, projects);
   renderCalendar(blocks);
   closeStaleMenu(blocks);
@@ -745,6 +775,7 @@ async function renderToday(version) {
     port.listGoals(), port.listTimeBlocks(), port.listProjects(), projectFeatures.reviewsAvailable ? port.listReviews() : [],
   ]);
   if (version !== renderVersion) return;
+  checkBlockReceipts(blocks);
   const key = focusKey(viewer.userId, today);
   let pinnedId = temporaryPins.get(key);
   if (!temporaryPins.has(key)) {
@@ -872,7 +903,8 @@ async function connectBase() {
     baseActor.readOnly = true;
   }
   projectFeatures = projectFeaturesForPlan(decision.extra, decision.conflicts);
-  seriesAvailable = !decision.extra.some((s) => s.table === "重复系列" || s.table === "时间安排");
+  seriesAvailable = !decision.extra.some((s) => s.table === "重复系列" ||
+    (s.table === "时间安排" && ["series", "occurrence_key", "recurrence_exception"].includes(s.field?.name)));
   goalUpdatesAvailable = s.goals.fields.has("last_operation_key");
   TZ = p.timezone;
   today = wallParts(Date.now(), TZ).date;
@@ -896,7 +928,7 @@ async function connectBase() {
   }
   $("#dataTag").textContent = `当前多维表格 · ${baseActor.label}`;
   // Technical note for admins/debugging only, not shown to everyday users.
-  $("#dataTag").title = "写入保证：无原子创建／无条件更新（去重收敛＋写后读回）";
+  $("#dataTag").title = "飞书无原子创建或条件更新。多人改期依赖各端读取到最新数据。";
   if (!blocked && uiCapabilities(baseActor).notJoined) await showJoin(p);
   return true;
 }
@@ -942,6 +974,8 @@ async function showUpgrade(base, { state, extra, reasons }, current) {
   }
   const button = $("#upgradeRun");
   const detail = $("#upgradeDetail");
+  const warning = extra.some((s) => s.table === "时间安排" && ["edit_intent", "edit_lease"].includes(s.field?.name))
+    ? "升级前请勿在多台设备上同时修改同一安排。" : "";
   button.textContent = extra.length ? "升级数据表" : "继续初始化";
   button.disabled = true;
   detail.textContent = "正在检查实例设置权限…";
@@ -949,12 +983,12 @@ async function showUpgrade(base, { state, extra, reasons }, current) {
   const allowed = !guest && !inactive &&
     await withTimeout(canResumeSetup(base, MANIFEST, current), 8000, "检查实例设置权限").catch(() => false);
   if (!allowed) {
-    detail.textContent = "原有功能可以继续使用。请管理员打开工作台完成初始化。";
+    detail.textContent = "原有功能可以继续使用。请管理员打开工作台完成初始化。" + warning;
     return;
   }
   const tables = extra.filter((s) => s.op === "create_table").map((s) => s.table);
   const changes = tables.length ? `新增${tables.join("、")}等表并补齐字段` : extra.length ? "补齐缺少的字段" : "更新实例设置";
-  detail.textContent = `将${changes}。已有业务数据会保留。`;
+  detail.textContent = `将${changes}。已有业务数据会保留。${warning}`;
   bindSetup(base, button, $("#upgradeStatus"));
   button.disabled = false;
 }

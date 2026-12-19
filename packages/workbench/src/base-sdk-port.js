@@ -7,16 +7,17 @@
 //                             insert; reads collapse them to one canonical row
 //                             (lowest record id). A writer that loses on
 //                             read-back cancels its own row and returns "duplicate".
-//   conditionalUpdate: false  read-compare-write-readback. A stale revision is
-//                             rejected before writing; a concurrent writer
-//                             detected on read-back is reported as conflict.
-//                             A writer that overwrites in the gap between
-//                             another's write and read-back is not detected.
+//   conditionalUpdate: false  F1 block updates use cooperative intent/lease
+//                             checks and verify the resulting snapshot. Legacy
+//                             tables only coordinate within one browser.
+//                             Stale SDK reads, non-participants and a write
+//                             outliving its lease can still race.
 //
 // Physical names: tables use the manifest labels, fields use the logical names
 // (see packages/installer/src/plan.js). Domain ids are Base record ids.
 
-import { OutcomeUnknownError, goalSnapshotChanged, snapshotMismatch } from "../../rules/src/commands.js";
+import { editBlock } from "./block-write.js";
+import { OutcomeUnknownError, goalSnapshotChanged } from "../../rules/src/commands.js";
 import { DEFAULT_TIMEZONE, wallParts, wallToInstant, withBlockTimes } from "../../rules/src/time.js";
 import { projectRecord, reviewRecord, stakeholderRecord, uniqueByBusinessId } from "../../rules/src/project.js";
 import { findSeries, seriesRecord, uniqueSeries } from "../../rules/src/series-record.js";
@@ -325,6 +326,36 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     revision: readNumber(c.revision) ?? 1,
   }, tz);
 
+  async function readBlock(id) {
+    const { timeBlocks: { table, fields } } = await loadSchema();
+    let row;
+    if (table.getRecordById) {
+      const record = await table.getRecordById(id);
+      if (record) {
+        const cells = {};
+        for (const [name, meta] of fields) cells[name] = record.fields[meta.id];
+        row = { recordId: id, cells };
+      }
+    } else {
+      row = (await scan("timeBlocks")).find((r) => r.recordId === id);
+    }
+    if (!row) return {};
+    return { block: toBlock(row), intent: readText(row.cells.edit_intent), lease: readText(row.cells.edit_lease) };
+  }
+
+  function blockValues(p) {
+    const values = recurrenceValues(p);
+    if ("startMs" in p) values.start_at = p.startMs;
+    if ("endMs" in p) values.end_at = p.endMs;
+    if ("state" in p) values.state = selectValue("timeBlocks", "state", p.state);
+    if ("title" in p) values.title = writeText(p.title);
+    if ("revision" in p) values.revision = p.revision;
+    for (const key of ["last_operation_key", "edit_intent", "edit_lease"]) {
+      if (key in p) values[key] = p[key] == null ? null : writeText(p[key]);
+    }
+    return values;
+  }
+
   /** All blocks with duplicates (same operation_key) collapsed to the canonical row. */
   async function blocks() {
     const all = (await scan("timeBlocks")).map(toBlock).filter((b) => Number.isFinite(b.startMs) && Number.isFinite(b.endMs));
@@ -453,7 +484,7 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     updateProjectIfRevision: revisionWriter("projects", "project", toProject, projectValues),
     updateGoalIfRevision: revisionWriter("goals", "goal", toGoal, goalValues, goalSnapshotChanged),
     async listGoals() { return (await scan("goals")).map(toGoal); },
-    async getTimeBlock(id) { return (await scan("timeBlocks")).map(toBlock).find((b) => b.id === id); },
+    async getTimeBlock(id) { return (await readBlock(id)).block; },
     async listTimeBlocks({ fromMs = -Infinity, toMs = Infinity, allStored = false } = {}) {
       if (allStored) return (await scan("timeBlocks")).map(toBlock);
       return (await blocks()).filter((b) => b.endMs > fromMs && b.startMs < toMs);
@@ -593,20 +624,30 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
     // `expected` catches edits made directly in the table, which keep revision.
     async updateTimeBlockIfRevision(operationKey, id, expectedRevision, patch, expected) {
       maybeFailBeforeCommit();
-      await loadSchema();
-      const current = (await scan("timeBlocks")).map(toBlock).find((b) => b.id === id);
-      if (!current) throw new Error(`time block not found: ${id}`);
-      if (current.lastOperationKey === operationKey) return maybeLoseResponse({ duplicate: true, block: current });
-      if (current.revision !== expectedRevision || snapshotMismatch(current, expected).length) return { conflict: true, block: current };
-      const values = { ...recurrenceValues(patch), revision: current.revision + 1, last_operation_key: writeText(operationKey) };
-      if ("startMs" in patch) values.start_at = patch.startMs;
-      if ("endMs" in patch) values.end_at = patch.endMs;
-      if ("state" in patch) values.state = selectValue("timeBlocks", "state", patch.state);
-      if ("title" in patch) values.title = writeText(patch.title);
-      await sdkWrite(() => schema.timeBlocks.table.setRecord(id, encode("timeBlocks", values)));
-      const after = (await scan("timeBlocks")).map(toBlock).find((b) => b.id === id);
-      if (!after || after.lastOperationKey !== operationKey) return { conflict: true, block: after };
-      return maybeLoseResponse({ duplicate: false, block: after });
+      const { timeBlocks: { table, fields, id: tableId } } = await loadSchema();
+      const coordinated = fields.has("edit_intent") && fields.has("edit_lease");
+      const run = () => editBlock({
+        coordinated,
+        read: () => sdkWrite(() => readBlock(id)),
+        write: (values) => sdkWrite(() => table.setRecord(id, encode("timeBlocks", blockValues(values)))),
+      }, { expectedRevision, expected, operationKey, patch });
+      const result = coordinated ? await run() : await legacyEdit(tableId, id, run, () => readBlock(id));
+      return result.conflict ? result : maybeLoseResponse(result);
     },
   };
+}
+
+// Older tables cannot publish a lease. Reject overlapping edits in this page
+// and, where supported, other tabs sharing its origin and storage partition.
+const editing = new Set();
+async function legacyEdit(tableId, id, run, read) {
+  const name = `osborn-pa:block:${tableId}:${id}`;
+  const busy = async () => ({ conflict: true, reason: "block_busy", block: (await read()).block });
+  if (editing.has(name)) return busy();
+  editing.add(name);
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (!locks) return await run();
+    return await locks.request(name, { ifAvailable: true }, (lock) => lock ? run() : busy());
+  } finally { editing.delete(name); }
 }
