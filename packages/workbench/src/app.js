@@ -230,11 +230,11 @@ function setupNewGoal() {
     const title = f.title.value.trim();
     if (!title) return;
     const operationKey = newKey("goal");
-    const input = { title, bucket: f.bucket.value, visibility: f.private.checked ? "private" : "project", operationKey };
+    const input = { title, bucket: f.bucket.value, operationKey };
     $("#newGoalSubmit").disabled = true;
     try {
       const r = await runCommand(`新建目标「${title}」`, () => createGoal(port, actor(), input));
-      if (r.status === "committed" || r.status === "duplicate") { f.title.value = ""; f.private.checked = false; }
+      if (r.status === "committed" || r.status === "duplicate") f.title.value = "";
     } finally { $("#newGoalSubmit").disabled = false; }
   });
 }
@@ -729,7 +729,7 @@ async function renderProjects(version) {
   });
   list.replaceChildren();
   appendHint(list, accessHint(viewer, "projects"));
-  if (!ranked.length) appendHint(list, projects.length ? "你没有查看这些项目的权限" : "还没有项目");
+  if (!ranked.length) appendHint(list, projects.length ? "工作台未向你展示这些项目" : "还没有项目");
   list.append(...cards);
 }
 

@@ -56,10 +56,10 @@ export function accessHint(viewer, view) {
   const { inactive, notJoined, guest } = uiCapabilities(viewer);
   if (inactive) return reasonMessage("member_inactive");
   if (notJoined) return `加入工作台后可以${afterJoining[view]}`;
-  if (guest) return "访客只能查看共享给你的内容";
+  if (guest) return "工作台只向访客展示已共享的内容";
   return "";
 }
 
 export function hiddenGoalsHint(count) {
-  return count ? `有 ${count} 个目标你没有查看权限（私有或不在你的项目里）` : "";
+  return count ? `工作台未向你展示 ${count} 个目标` : "";
 }

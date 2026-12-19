@@ -6,7 +6,7 @@ export function markGoalReadOnly(document, card, viewer) {
   const chip = document.createElement("span");
   chip.className = "readOnly";
   chip.textContent = "只读";
-  chip.title = accessHint(viewer, "board") || "只有目标负责人、执行人和有管理权限的人可以安排或调整目标";
+  chip.title = accessHint(viewer, "board") || "工作台仅允许目标负责人、执行人和有管理权限的人安排或调整目标";
   chip.setAttribute("aria-label", `只读，${chip.title}`);
   card.title = chip.title;
   card.append(chip);
@@ -27,8 +27,8 @@ export function createGoalDetails(document, goal) {
   const tier = document.createElement("span");
   tier.className = "tier";
   tier.textContent = goal.tier;
-  const privacy = goal.visibility === "private" ? " · 私有" : "";
-  meta.append(tier, ` 分 ${goal.score} · ${bucketLabel(goal.bucket)}${privacy}`);
+  const displayHint = goal.visibility === "private" ? " · 工作台限制展示，源表权限不变" : "";
+  meta.append(tier, ` 分 ${goal.score} · ${bucketLabel(goal.bucket)}${displayHint}`);
   details.append(title, meta);
   return details;
 }

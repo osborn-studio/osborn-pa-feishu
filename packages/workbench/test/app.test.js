@@ -55,8 +55,7 @@ async function openPage(base, name, width = 1024) {
   for (const key of [".log", ".faults", ".weekControls"]) nodes[key] = element("div");
   nodes["#newGoal"].bucket = element("select");
   nodes["#newGoal"].title = element("input");
-  nodes["#newGoal"].private = element("input");
-  nodes["#newGoal"].reset = () => { nodes["#newGoal"].title.value = ""; nodes["#newGoal"].private.checked = false; };
+  nodes["#newGoal"].reset = () => { nodes["#newGoal"].title.value = ""; };
   for (const name of ["date", "start", "end"]) nodes["#scheduleForm"][name] = element("input");
   const form = nodes["#newProject"];
   form.append(element("button"));
@@ -81,6 +80,44 @@ async function openPage(base, name, width = 1024) {
 
 afterEach(() => {
   for (const key of ["document", "window", "location", "Option", "localStorage", "__osbornBitable"]) delete globalThis[key];
+});
+
+test("the sharing guide precedes setup and all views, without a private quick-add option", () => {
+  const guide = html.match(/<details class="sharingGuide">([\s\S]*?)<\/details>/);
+  assert.ok(guide && guide.index < html.indexOf('id="setup"') && guide.index < html.indexOf("<main"));
+  assert.match(guide[1], /<summary>.*只录可共享事项.*私密事项另建个人 Base/);
+  assert.match(guide[1], /忙碌.*源表/);
+  assert.match(guide[1], /新建空白多维表格[\s\S]*关闭链接分享.*继承[\s\S]*一键创建数据表.*加入并成为管理员/);
+  assert.doesNotMatch(html, /私有|仅自己可见|name="private"/);
+});
+
+test("personal Base setup, join and quick-add use the new Base and leave the team Base alone", async () => {
+  const team = emptyBase();
+  await applyBaseSetup(team.base, MANIFEST);
+  const teamPort = createBaseSdkPort(team.base);
+  await teamPort.addMemberOnce("viewer", "member");
+  await teamPort.createGoalOnce("shared", { title: "工作周报", ownerId: "viewer", bucket: "today" });
+  const teamWrites = team.writes;
+  const { base } = emptyBase();
+  const setup = await openPage(base, "personal-setup");
+  assert.equal(setup.nodes["#setup"].hidden, false);
+  await setup.nodes["#setupRun"].onclick();
+  assert.equal(setup.reloads(), 1);
+  const join = await openPage(base, "personal-join");
+  assert.equal(join.nodes["#joinRun"].textContent, "加入并成为管理员");
+  await join.nodes["#joinRun"].onclick();
+  assert.equal(join.reloads(), 1);
+  const { nodes } = await openPage(base, "personal-ready");
+  const form = nodes["#newGoal"];
+  assert.equal(form.hidden, false);
+  form.title.value = "个人计划";
+  await form.onsubmit({ preventDefault() {} });
+  assert.equal(form.title.value, "");
+  const port = createBaseSdkPort(base);
+  assert.equal((await port.resolveActor("viewer")).role, "admin");
+  assert.deepEqual((await port.listGoals()).map((g) => [g.title, g.visibility]), [["个人计划", "project"]]);
+  assert.deepEqual((await teamPort.listGoals()).map((g) => g.title), ["工作周报"]);
+  assert.equal(team.writes, teamWrites);
 });
 
 test("Base renders before the shift completes, then refreshes the board with one receipt in the instance timezone", async (t) => {
@@ -1007,7 +1044,7 @@ test("blocked device storage keeps the pin on the open page and explains the lim
 test("read-only identities get the right notice and no write controls in any view", async (t) => {
   t.mock.method(Date, "now", () => Date.parse("2026-12-15T01:00:00Z"));
   for (const [role, notice] of [
-    ["unregistered", /加入工作台后可以/], ["inactive", /停用/], ["guest", /访客只能查看共享给你的内容/],
+    ["unregistered", /加入工作台后可以/], ["inactive", /停用/], ["guest", /工作台只向访客展示已共享的内容/],
   ]) {
     const { base } = emptyBase();
     await applyBaseSetup(base, MANIFEST, { profile: role === "guest" ? "F0" : "F1" });
@@ -1038,7 +1075,7 @@ test("read-only identities get the right notice and no write controls in any vie
       assert.ok(nodes["#newGoal"].hidden);
       assert.ok(nodes["#scheduleHint"].hidden);
       assert.match(list.textContent, notice);
-      assert.match(list.textContent, /有 1 个目标你没有查看权限（私有或不在你的项目里）/);
+      assert.match(list.textContent, /工作台未向你展示 1 个目标/);
       assert.doesNotMatch(list.textContent, /隐藏目标|还没有目标/);
       assert.equal(list.querySelectorAll(".goal").length, 2);
       for (const card of list.querySelectorAll(".goal")) {
@@ -1054,7 +1091,7 @@ test("read-only identities get the right notice and no write controls in any vie
       assert.doesNotMatch(list.textContent, /隐藏目标|隐藏安排|隐藏项目|设为焦点|取消固定|记录复盘|安排…/);
       assert.equal(list.querySelector("form"), undefined);
       assert.ok(nodes["#newProject"].hidden);
-      if (view === "projects") assert.match(list.textContent, /没有查看这些项目的权限/);
+      if (view === "projects") assert.match(list.textContent, /工作台未向你展示这些项目/);
       if (view === "today") assert.match(list.textContent, /只读/);
     }
   }
@@ -1096,7 +1133,7 @@ test("member goal cards and calendar blocks gate both button and drag paths, inc
   assert.equal(document.body.querySelector(".popover"), undefined);
   await settled();
   assert.doesNotMatch(grid.textContent, /约三位种子用户访谈/);
-  assert.match(nodes["#goalList"].textContent, /有 6 个目标你没有查看权限/);
+  assert.match(nodes["#goalList"].textContent, /工作台未向你展示 6 个目标/);
   assert.doesNotMatch(nodes["#goalList"].textContent, /还没有目标/);
 });
 
@@ -1112,7 +1149,7 @@ test("empty views, filtered views and failed reads are distinct, with a working 
     tab.click();
     await settled();
     assert.match(nodes["#goalList"].textContent, /还没有目标/);
-    assert.doesNotMatch(nodes["#goalList"].textContent, /没有查看权限|失败/);
+    assert.doesNotMatch(nodes["#goalList"].textContent, /工作台未向你展示|失败/);
   }
   await buttons.projects.onclick();
   assert.match(nodes["#projectList"].textContent, /还没有项目/);
@@ -1127,8 +1164,8 @@ test("empty views, filtered views and failed reads are distinct, with a working 
   const { projects } = await port.loadSchema();
   const read = projects.table.getRecords;
   for (const [view, id, expected] of [
-    ["workbench", "#goalList", /有 1 个目标你没有查看权限/], ["today", "#today", /有 1 个目标你没有查看权限/],
-    ["projects", "#projectList", /没有查看这些项目的权限/], ["reviews", "#reviewList", /没有查看这些项目复盘的权限/],
+    ["workbench", "#goalList", /工作台未向你展示 1 个目标/], ["today", "#today", /工作台未向你展示 1 个目标/],
+    ["projects", "#projectList", /工作台未向你展示这些项目/], ["reviews", "#reviewList", /工作台未向你展示这些项目的复盘/],
   ]) {
     projects.table.getRecords = async () => { throw new Error("raw SDK error"); };
     if (view === "workbench") tabs[0].click();
@@ -1136,7 +1173,7 @@ test("empty views, filtered views and failed reads are distinct, with a working 
     await settled();
     const list = nodes[id];
     assert.match(list.textContent, /读取失败/);
-    assert.doesNotMatch(list.textContent, /raw SDK|隐藏|还没有|没有查看权限/);
+    assert.doesNotMatch(list.textContent, /raw SDK|隐藏|还没有|工作台未向你展示/);
     assert.equal(document.body.querySelector(".popover"), undefined);
     if (view === "workbench") {
       assert.equal(grid.childElementCount, 0);
