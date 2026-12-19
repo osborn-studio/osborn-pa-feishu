@@ -65,6 +65,7 @@ export async function schedulableGoal(port, actor, goalId) {
   if (!goal || goal.archived) return { reason: "goal_not_found_or_archived" };
   const project = goal.projectId ? await port.getProject(goal.projectId) : null;
   if (!canScheduleGoal(actor, goal, project)) return { reason: "forbidden" };
+  if (goal.status === "done" || goal.done) return { reason: "goal_done" };
   return { goal };
 }
 
@@ -161,7 +162,7 @@ export async function cancelBlock(port, actor, { blockId, expectedRevision, oper
   return updateBlock(port, actor, { blockId, expectedRevision, operationKey, expected, patch: { state: "cancelled" } });
 }
 
-/** Marking a block done does NOT complete its goal (product decision pending, R-01). */
+/** Goal completion requires separate confirmation, even for the last block. */
 export async function completeBlock(port, actor, { blockId, expectedRevision, operationKey, expected }) {
   return updateBlock(port, actor, { blockId, expectedRevision, operationKey, expected, patch: { state: "done" } });
 }
@@ -178,7 +179,8 @@ export function snapshotMismatch(block, expected) {
 // used for the shift and its write permission against the original goal.
 export function goalSnapshotChanged(goal, expected) {
   if (!expected) return false;
-  const fields = ["bucket", "lastShiftDate", "status", "archived", "ownerId", "projectId", "visibility"];
+  const fields = ["bucket", "lastShiftDate", "status", "archived", "ownerId", "projectId", "visibility",
+    "firstCompletedAt", "completedAt", "title"];
   if (fields.some((key) => goal[key] !== expected[key])) return true;
   const before = expected.assigneeIds || [];
   const after = goal.assigneeIds || [];

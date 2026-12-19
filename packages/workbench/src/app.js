@@ -18,9 +18,10 @@ import { runPeriodShift } from "../../rules/src/period-shift-run.js";
 import { cancelOccurrence, createSeries, editOccurrence, generateSeriesWindow } from "../../rules/src/series-run.js";
 import { addDays, DEFAULT_TIMEZONE, diffDays, wallParts, wallToInstant } from "../../rules/src/time.js";
 import { GRID, weekDays, slotsPerDay, slotToRange, blockPlacement, moveRange } from "./slots.js";
-import { BUCKET_LABELS, createGoalDetails, createBucketSection, markGoalReadOnly } from "./goal-card.js";
+import { changeGoal, completeBlockAndCheckGoal, completionPreview } from "../../rules/src/goal-run.js";
+import { appendGoalActions, confirmGoal, BUCKET_LABELS, createGoalDetails, createBucketSection, markGoalReadOnly } from "./goal-card.js";
 import { accessHint, hiddenGoalsHint, uiCapabilities, visibleGoals } from "./capabilities.js";
-import { reasonMessage, receiptReason } from "./reasons.js";
+import { reasonMessage, detailedReceiptReason as receiptReason } from "./reasons.js";
 import { createQuadrantMatrix, appendPriorityControl } from "./quadrant.js";
 import { createProjectCard, rankProjects } from "./project-card.js";
 import { createReviewForm, createReviewView } from "./review-view.js";
@@ -127,6 +128,15 @@ function logReceipt(label, r, retry) {
   }
   if (r.status === "unknown") {
     const viewerId = actor().userId;
+    // One key cannot reconcile a multi-row operation. Refresh all rows.
+    if (r.reason === "goal_unconfirmed") {
+      const refresh = document.createElement("button");
+      refresh.textContent = "刷新核对";
+      refresh.onclick = () => render();
+      li.append(refresh);
+      $("#log").prepend(li);
+      return;
+    }
     const rec = document.createElement("button");
     rec.textContent = "对账";
     const again = document.createElement("button");
@@ -265,6 +275,24 @@ function appendHint(parent, message) {
   parent.append(hint);
 }
 
+async function goalAction(goal, action, viewerId, fromBlock = false) {
+  const label = { complete: "完成目标", reopen: "重开目标", today: "移到今日" }[action];
+  const save = (planned) => runCardAction(`${label}「${goal.title}」`, changeGoal, {
+    action, expected: goal, planned, operationKey: newKey(action), now: Date.now(),
+  }, viewerId);
+  if (viewerId !== actor().userId || !goalUpdatesAvailable) return;
+  if (action !== "complete") return save();
+  let planned;
+  try { planned = fromBlock ? [] : await completionPreview(port, actor(), goal.id); }
+  catch {
+    if (viewerId === actor().userId) logReceipt(label, { status: "rejected", reason: "read_failed" });
+    return;
+  }
+  if (viewerId !== actor().userId || $("#goalDialog").open) return;
+  if (!planned) return logReceipt(label, { status: "rejected", reason: "linked_forbidden" });
+  confirmGoal(document, $("#goalDialog"), goal, planned.length, fromBlock, () => save(planned));
+}
+
 function renderGoals(goals, projects) {
   const viewer = actor();
   const { visible, hiddenCount } = visibleGoals(viewer, goals, projects);
@@ -278,6 +306,11 @@ function renderGoals(goals, projects) {
     el.className = "goal";
     el.dataset.goalId = g.id;
     el.append(createGoalDetails(document, g));
+    const actions = () => appendGoalActions(document, el, g, (action) => goalAction(g, action, viewer.userId));
+    if (goalUpdatesAvailable && g.canReopen) {
+      actions();
+      return el;
+    }
     if (!g.schedulable) {
       markGoalReadOnly(document, el, viewer);
       return el;
@@ -287,6 +320,7 @@ function renderGoals(goals, projects) {
     btn.textContent = "安排…";
     btn.onclick = () => openForm(g);
     el.append(btn);
+    if (goalUpdatesAvailable) actions();
     if (goalView === "priority" && goalUpdatesAvailable) {
       appendPriorityControl(document, el, g, (values) => saveGoalPriority(g, values, viewer.userId));
     }
@@ -298,7 +332,7 @@ function renderGoals(goals, projects) {
     return el;
   };
   $("#newGoal").hidden = !uiCapabilities(viewer).canCreateGoal;
-  const hasAction = visible.some((g) => g.schedulable && (goalView === "board" || (!g.done && g.status !== "done")));
+  const hasAction = visible.some((g) => g.schedulable);
   $("#scheduleHint").hidden = !hasAction;
   if (goalView === "priority") {
     if (visible.length && visible.every((g) => g.done || g.status === "done")) appendHint(list, "没有未完成的目标");
@@ -307,8 +341,8 @@ function renderGoals(goals, projects) {
     return;
   }
   const scored = visible.map((g) => ({ ...g, ...scoreGoal(g) }));
-  for (const b of BUCKETS) {
-    const items = scored.filter((g) => (g.bucket || "inbox") === b).sort(compareGoals);
+  for (const b of [...BUCKETS, "done"]) {
+    const items = scored.filter((g) => (g.status === "done" ? "done" : g.bucket || "inbox") === b).sort(compareGoals);
     if (!items.length) continue;
     const sec = createBucketSection(document, b);
     items.forEach((g) => sec.append(card(g)));
@@ -463,11 +497,14 @@ function closeStaleMenu(blocks) {
   if (!uiCapabilities(actor(), { block: b, seriesAvailable }).canMoveBlock || blockVersion(b) !== pop.dataset.version) pop.remove();
 }
 
-function runBlockAction(block, command, viewerId) {
+async function runBlockAction(block, command, viewerId) {
   const done = command === completeBlock;
-  return runCardAction(`${done ? "完成" : "取消安排"}「${block.title}」`, command, {
-    blockId: block.id, expectedRevision: block.revision, expected: block, operationKey: newKey(done ? "done" : "cancel"),
+  const execute = done && goalUpdatesAvailable ? completeBlockAndCheckGoal : command;
+  const result = await runCardAction(`${done ? "完成" : "取消安排"}「${block.title}」`, execute, {
+    blockId: block.id, expectedRevision: block.revision, expected: block, operationKey: newKey(done ? "done" : "cancel"), now: Date.now(),
   }, viewerId);
+  if (result.offerGoal) await goalAction(result.offerGoal, "complete", viewerId, true);
+  return result;
 }
 
 function openBlockMenu(e, b) {
@@ -785,6 +822,7 @@ async function renderToday(version) {
     ...projectFeatures, goals, blocks, projects, reviews, viewer, today, tz: TZ, pinnedId, seriesAvailable,
     temporaryPin: temporaryPins.has(key),
     onSchedule: openForm, onMove: openMoveForm, onRecord: openReview, onWorkbench: () => switchView("workbench"),
+    onCompleteGoal: goalUpdatesAvailable ? (g) => goalAction(g, "complete", viewer.userId) : null,
     onComplete: (block) => runBlockAction(block, completeBlock, viewer.userId),
     onCancel: (block) => runBlockAction(block, cancelBlock, viewer.userId),
     onPin(id) {
@@ -1091,9 +1129,10 @@ async function init() {
       $("#today").replaceChildren();
       $("#projectList").replaceChildren();
       $("#reviewList").replaceChildren();
-      for (const id of ["#reviewDialog", "#form", "#occurrenceDialog"]) if ($(id).open) $(id).close();
+      for (const id of ["#reviewDialog", "#form", "#occurrenceDialog", "#goalDialog"]) if ($(id).open) $(id).close();
       formState = null;
       $("#reviewDialog").replaceChildren();
+      $("#goalDialog").replaceChildren();
       $("#newProject").reset();
       $("#log").replaceChildren();
       render();

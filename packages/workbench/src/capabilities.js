@@ -11,6 +11,7 @@ export function uiCapabilities(actor, { goal = null, project = null, block = nul
   const canWrite = !actor?.readOnly && canWriteWorkspace(actor);
   const editable = canWrite && canEditTimeBlock(actor, block) && !block.busy && !block.pending && block.state !== "cancelled"
     && (!block.occurrenceKey || (seriesAvailable && block.state !== "done"));
+  const editableGoal = canWrite && canScheduleGoal(actor, goal, project) && !goal.archived;
   return {
     notJoined, inactive, guest, canWrite,
     canUseDiagnostics: canWrite && actor.role === "admin",
@@ -19,7 +20,8 @@ export function uiCapabilities(actor, { goal = null, project = null, block = nul
     canReadProject: canReadProject(actor, project),
     canEditProject: canWrite && canEditProject(actor, project),
     canReadGoal: canReadGoal(actor, goal, project),
-    canScheduleGoal: canWrite && canScheduleGoal(actor, goal, project) && !goal.archived,
+    canScheduleGoal: editableGoal && goal.status !== "done" && !goal.done,
+    canReopenGoal: editableGoal && goal.status === "done",
     canEditTimeBlock: editable,
     canMoveBlock: editable && !block.allDay,
     canEditSeries: editable && Boolean(block.occurrenceKey && block.seriesId) && !block.allDay,
@@ -36,7 +38,7 @@ export function visibleGoals(actor, goals, projects) {
     if (goal.archived) continue;
     const project = byId.get(goal.projectId) ?? null;
     const access = uiCapabilities(actor, { goal, project });
-    if (access.canReadGoal) visible.push({ ...goal, schedulable: access.canScheduleGoal });
+    if (access.canReadGoal) visible.push({ ...goal, schedulable: access.canScheduleGoal, ...(goal.status === "done" && { canReopen: access.canReopenGoal }) });
     else hiddenCount++;
   }
   return { visible, hiddenCount };

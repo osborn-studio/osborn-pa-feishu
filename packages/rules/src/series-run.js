@@ -66,9 +66,12 @@ function occurrenceIndex(blocks) {
 async function fillWindow(port, rows, today) {
   const summary = { created: 0, failed: 0 };
   if (!rows.length) return summary;
+  // Pause generation during completion without modifying the rule or its history.
+  const completed = new Set((await port.listGoals()).filter((g) => g.status === "done" || g.done).map((g) => g.id));
   const window = { fromDate: today, toDate: addDays(today, DEFAULT_WINDOW_DAYS - 1) };
   const { keys, exceptions, history } = occurrenceIndex(await port.listTimeBlocks({ allStored: true }));
   for (const s of rows) {
+    if (completed.has(s.goalId)) continue;
     if (s.retiredFrom && s.retiredFrom <= today) continue;
     if (!validRule(s) || !s.ownerId) continue;
     const plan = planGeneration(s, window, keys, exceptions);

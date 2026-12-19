@@ -871,6 +871,86 @@ test("another viewer's review refreshes the open project score and queue without
   assert.equal((await port.getProject(project.id)).revision, 1);
 });
 
+test("inbox → today → confirm goal → reopen preserves linked completion and history on a narrow screen", async (t) => {
+  const now = Date.parse("2026-12-17T01:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const { base } = emptyBase({ pageLimit: 1 });
+  await applyBaseSetup(base, MANIFEST);
+  const port = createBaseSdkPort(base);
+  await port.addMemberOnce("viewer", "member");
+  const { goal } = await port.createGoalOnce("inbox", { title: "核对合同", ownerId: "viewer", bucket: "inbox" });
+  const row = { goalId: goal.id, ownerId: "viewer", title: "合同", startMs: now, endMs: now + 1800000 };
+  await port.createTimeBlockOnce("morning", row);
+  await port.createTimeBlockOnce("later", { ...row, startMs: now + 3600000, endMs: now + 5400000 });
+  const { nodes, buttons } = await openPage(base, "goal-cycle", 375);
+  const list = nodes["#goalList"];
+  const today = nodes["#today"];
+  const dialog = nodes["#goalDialog"];
+  await buttons.workbench.onclick();
+  await button(list, "移到今日").onclick();
+  await settled();
+  assert.match(list.textContent, /今日.*核对合同/);
+  await buttons.today.onclick();
+  await button(today, "完成").onclick();
+  assert.ok(!dialog.open);
+  assert.equal((await port.getGoal(goal.id)).status, "not_started");
+  await button(today, "完成目标").onclick();
+  assert.match(dialog.textContent, /还有 1 段安排/);
+  button(dialog, "取消").click();
+  assert.equal((await port.listTimeBlocks())[1].state, "planned");
+  await button(today, "完成目标").onclick();
+  await button(dialog, "确认完成").onclick();
+  await settled();
+  assert.match(today.textContent, /目标 0.*目标联动完成/);
+  const history = await port.listTimeBlocks();
+  assert.ok(history.every((b) => b.state === "done" && b.revision === 2));
+  await buttons.workbench.onclick();
+  assert.match(list.textContent, /已完成.*核对合同/);
+  assert.ok(!list.querySelector(".goal").draggable);
+  assert.ok(!button(list, "安排…"));
+  await button(list, "重开").onclick();
+  await settled();
+  const open = await port.getGoal(goal.id);
+  assert.equal(open.status, "in_progress");
+  assert.equal(open.firstCompletedAt, now);
+  assert.equal(open.completedAt, null);
+  assert.ok(button(list, "安排…"));
+  assert.deepEqual(await port.listTimeBlocks(), history);
+  const { audit } = await port.loadSchema();
+  const actions = [...audit.table.records.values()].map((r) => r[audit.fields.get("action").id][0].text);
+  assert.deepEqual(actions, ["today", "complete", "complete_from_goal", "complete", "reopen"]);
+});
+
+test("the final block offers an optional goal confirmation on Today and the calendar", async (t) => {
+  const now = Date.parse("2026-12-17T01:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  for (const width of [375, 1024]) {
+    const { base } = emptyBase();
+    await applyBaseSetup(base, MANIFEST);
+    const port = createBaseSdkPort(base);
+    await port.addMemberOnce("viewer", "member");
+    const { goal } = await port.createGoalOnce("today", { title: "交稿", ownerId: "viewer", bucket: "today" });
+    await port.createTimeBlockOnce("last", {
+      goalId: goal.id, ownerId: "viewer", title: "排版", startMs: now, endMs: now + 1800000,
+    });
+    const { nodes } = await openPage(base, "last-" + width, width);
+    const dialog = nodes["#goalDialog"];
+    if (width === 375) await button(nodes["#today"], "完成").onclick();
+    else {
+      nodes["#grid"].querySelector("button").onclick({ clientX: 30, clientY: 100 });
+      button(document.body.querySelector(".popover"), "完成").click();
+    }
+    await settled();
+    assert.ok(dialog.open);
+    assert.match(dialog.textContent, /安排已全部完成.*交稿/);
+    assert.equal((await port.getGoal(goal.id)).status, "not_started");
+    if (width === 375) button(dialog, "暂不完成").click();
+    else await button(dialog, "确认完成").onclick();
+    assert.equal((await port.getGoal(goal.id)).status, width === 375 ? "not_started" : "done");
+    assert.equal((await port.listTimeBlocks())[0].revision, 2);
+  }
+});
+
 test("Today is first, defaults below 768px only, and empty focus opens the workbench", async () => {
   for (const width of [320, 375, 767, 768, 1024, 1440]) {
     const { buttons, nodes } = await openPage(null, "width-" + width, width);

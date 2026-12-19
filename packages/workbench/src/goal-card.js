@@ -1,6 +1,6 @@
 import { accessHint } from "./capabilities.js";
 
-export const BUCKET_LABELS = { inbox: "收件箱", today: "今日", tomorrow: "明日", this_week: "本周", next_week: "下周", this_month: "本月", next_month: "下月", this_year: "今年", lifetime: "长期" };
+export const BUCKET_LABELS = { done: "已完成", inbox: "收件箱", today: "今日", tomorrow: "明日", this_week: "本周", next_week: "下周", this_month: "本月", next_month: "下月", this_year: "今年", lifetime: "长期" };
 
 export function markGoalReadOnly(document, card, viewer) {
   const chip = document.createElement("span");
@@ -40,4 +40,50 @@ export function createBucketSection(document, bucket) {
   heading.textContent = bucketLabel(bucket);
   section.append(heading);
   return section;
+}
+
+export function appendGoalActions(document, card, goal, onAction) {
+  const button = (label, action) => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.textContent = label;
+    el.onclick = async () => {
+      if (el.disabled) return;
+      el.disabled = true;
+      try { await onAction(action); }
+      finally { el.disabled = false; }
+    };
+    card.append(el);
+  };
+  if (goal.status === "done") button("重开", "reopen");
+  else {
+    if (goal.bucket !== "today") button("移到今日", "today");
+    button("完成目标", "complete");
+  }
+}
+
+export function confirmGoal(document, dialog, goal, count, fromBlock, onConfirm) {
+  const heading = document.createElement("h3");
+  heading.id = "goalHeading";
+  heading.textContent = fromBlock ? "安排已全部完成，也完成目标吗？" : "确认完成目标？";
+  const detail = document.createElement("p");
+  detail.textContent = `「${goal.title}」` + (count
+    ? `还有 ${count} 段安排，将一并标为完成，包括未来的安排。重开目标时这些安排仍保持完成。`
+    : "将移出待排列表。可以在目标看板的「已完成」中重开。");
+  const menu = document.createElement("menu");
+  const cancel = document.createElement("button");
+  cancel.textContent = fromBlock ? "暂不完成" : "取消";
+  cancel.onclick = () => dialog.close();
+  const ok = document.createElement("button");
+  ok.value = "ok";
+  ok.textContent = "确认完成";
+  ok.onclick = () => {
+    if (ok.disabled) return;
+    ok.disabled = true;
+    dialog.close();
+    return onConfirm();
+  };
+  menu.append(cancel, ok);
+  dialog.replaceChildren(heading, detail, menu);
+  dialog.showModal();
 }

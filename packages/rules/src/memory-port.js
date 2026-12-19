@@ -14,8 +14,10 @@ import { findSeries, seriesRecord, uniqueSeries } from "./series-record.js";
 import { DEFAULT_TIMEZONE, toLocalDate, withBlockTimes } from "./time.js";
 
 export function createMemoryPort(seed = {}, options = {}) {
+  let auditEvents;
   let goals, goalOperations, projects, stakeholders, reviews, projectKeys, seriesRows, blocks, operations, seq;
   const load = (s) => {
+    auditEvents = structuredClone(s.auditEvents || []);
     goals = new Map((s.goals || []).map((g) => [g.id, {
       revision: 1, ...g, lastShiftDate: toLocalDate(g.lastShiftDate, options.tz),
     }]));
@@ -49,6 +51,7 @@ export function createMemoryPort(seed = {}, options = {}) {
 
   function snapshot() {
     return {
+      auditEvents: structuredClone(auditEvents),
       projects: [...projects.values()].map(clone),
       stakeholders: [...stakeholders.values()].map(clone),
       reviews: [...reviews.values()].map(clone),
@@ -84,6 +87,7 @@ export function createMemoryPort(seed = {}, options = {}) {
 
   return {
     faults, log, snapshot, timezone: options.tz || DEFAULT_TIMEZONE,
+    async appendAudit(event) { refresh(); auditEvents.push(structuredClone(event)); save(); },
     async getGoal(id) { refresh(); return clone(goals.get(id)); },
     async getProject(id) { refresh(); return clone(projects.get(id)); },
     async listProjects() { refresh(); return uniqueByBusinessId([...projects.values()]).map(clone); },
@@ -199,7 +203,7 @@ export function createMemoryPort(seed = {}, options = {}) {
       }
       const current = blocks.get(id);
       if (current.revision !== expectedRevision || snapshotMismatch(current, expected).length) return { conflict: true, block: clone(current) };
-      const next = { ...current, ...patch, revision: current.revision + 1 };
+      const next = { ...current, ...patch, lastOperationKey: operationKey, revision: current.revision + 1 };
       blocks.set(id, next);
       operations.set(operationKey, id);
       save();
@@ -230,7 +234,7 @@ export function createMemoryPort(seed = {}, options = {}) {
       if (goalOperations.get(operationKey) === id) return maybeLoseResponse({ duplicate: true, goal: clone(current) });
       if (current.revision !== expectedRevision || goalSnapshotChanged(current, expected)) return { conflict: true, goal: clone(current) };
       const next = { ...current, revision: current.revision + 1 };
-      for (const key of ["importanceManual", "urgencyManual", "bucket"]) {
+      for (const key of ["importanceManual", "urgencyManual", "bucket", "status", "firstCompletedAt", "completedAt"]) {
         if (key in patch) next[key] = patch[key];
       }
       if ("lastShiftDate" in patch) next.lastShiftDate = toLocalDate(patch.lastShiftDate, options.tz);
