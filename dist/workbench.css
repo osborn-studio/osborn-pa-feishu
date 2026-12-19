@@ -42,6 +42,10 @@ button:disabled { cursor: default; opacity: .6; }
 .faults[open] > [hidden] { display: none; }
 .faults button { min-width: max-content; }
 .faults summary { cursor: pointer; color: var(--muted); }
+.sharingGuide { flex: none; background: var(--accent-soft); padding: 0 12px; font-size: 13px; line-height: 1.6; }
+.sharingGuide summary { cursor: pointer; padding: 7px 0; color: var(--block-ink); font-weight: 600; }
+.sharingGuide p { margin: 0; }
+.sharingGuide ol { margin: 6px 0 12px; padding-left: 1.5em; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; padding: 12px 16px; }
 .calendar, .goals, .log { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .grid { display: grid; grid-template-columns: 44px repeat(7, minmax(0, 1fr)); overflow-x: auto; }
@@ -110,6 +114,10 @@ button:disabled { cursor: default; opacity: .6; }
 .log button { font-size: 11px; padding: 0 6px; margin-left: 6px; }
 dialog { width: min(352px, calc(100vw - 24px)); border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); overflow-wrap: anywhere; }
 dialog h3 { margin: 0 0 12px; font-size: 16px; }
+.slotChoices { display: flex; flex-wrap: wrap; gap: 8px; }
+.slotChoices button { flex: 1 0 auto; }
+.slotChoices button[aria-pressed="true"] { background: var(--accent-soft); color: var(--block-ink); border-color: var(--accent); }
+#slotHint { margin: 8px 0; font-variant-numeric: tabular-nums; }
 dialog label:not([hidden]) { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); align-items: center; margin: 8px 0; }
 dialog input, dialog select, dialog textarea { min-width: 0; width: 100%; min-height: 38px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
 dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 8px 0 0; padding: 0; }
@@ -122,7 +130,6 @@ dialog button, .popover button { min-height: 38px; }
 .newgoal { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
 .newgoal input[name=title] { flex: 1 1 140px; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
 .newgoal select { padding: 3px 4px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
-.newgoal label { font-size: 12px; color: var(--muted); }
 .faults[hidden] { display: none; }
 .notice { margin: 12px 16px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .notice h2 { font-size: 16px; margin: 0 0 6px; }
@@ -210,7 +217,7 @@ dialog button, .popover button { min-height: 38px; }
 @media (max-width: 860px) {
   body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   /* A long list of setup conflicts can exceed the viewport even with no view open. */
-  body:has(> .notice:not([hidden])) { overflow-y: auto; }
+  body:has(> .sharingGuide[open]), body:has(> .notice:not([hidden])) { overflow-y: auto; }
   .bar { padding: 6px 8px; gap: 6px; }
   .bar .tag { display: none; }
   .notice { flex: 0 0 auto; margin: 8px 8px 0; padding: 8px 12px; }
@@ -244,8 +251,8 @@ dialog button, .popover button { min-height: 38px; }
 
 /* Short or overlapping events need separate touch targets on phones. */
 @media (max-width: 479px) {
-  button, input:not([type=checkbox]), select, summary, .newgoal label, .faults[open] > label { min-height: 36px; }
-  .newgoal label, .faults[open] > label { display: flex; align-items: center; }
+  button, input:not([type=checkbox]), select, summary, .faults[open] > label { min-height: 36px; }
+  .faults[open] > label { display: flex; align-items: center; }
   .brand, .views { width: 100%; }
   .views { overflow-x: auto; flex-wrap: nowrap; padding: 3px; }
   .controls, .controls label, #actor { max-width: 100%; min-width: 0; }

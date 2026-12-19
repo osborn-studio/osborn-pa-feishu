@@ -2,7 +2,7 @@
 export const MANIFEST = {
   "manifestVersion": 1,
   "product": "osborn-pa-feishu",
-  "productVersion": "0.1.0",
+  "productVersion": "0.1.1",
   "schemaVersion": "0.3.0",
   "ruleVersions": [
     "project-priority@1",
