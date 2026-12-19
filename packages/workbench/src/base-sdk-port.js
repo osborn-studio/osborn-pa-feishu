@@ -302,6 +302,8 @@ export function createBaseSdkPort(base, { tz, faults: initialFaults, callTimeout
   }
   function recurrenceValues(p) {
     const values = {};
+    if ("allDayStart" in p) values.all_day_start = writeDate(p.allDayStart);
+    if ("allDayEnd" in p) values.all_day_end = writeDate(p.allDayEnd);
     if ("seriesId" in p) values.series = p.seriesId ? writeLink(schema.series.id, [p.seriesId]) : null;
     if ("occurrenceKey" in p) values.occurrence_key = writeText(p.occurrenceKey);
     if ("recurrenceException" in p) {
